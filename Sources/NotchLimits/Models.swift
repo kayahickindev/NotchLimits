@@ -41,6 +41,16 @@ struct AccountVM: Identifiable {
     /// with a missing/unknown tier falls into the Max column (see
     /// `UsageStore.maxAccounts`), so a row never vanishes.
     var planTier: String? = nil
+    /// When this sign-in ends (about four weeks after it was made). cswap
+    /// reports it; past this date the row turns into "relogin needed".
+    var loginEndsAt: Date? = nil
+
+    /// The sign-in ends within five days: the row says so instead of its
+    /// reset line, so it gets renewed before it dies.
+    func loginEndsSoon(now: Date) -> Bool {
+        guard let loginEndsAt else { return false }
+        return loginEndsAt.timeIntervalSince(now) < 5 * 86_400
+    }
 
     /// The name under the Codex column header, which already says Codex:
     /// "codex kaya · pro" reads "kaya · pro". A bare "codex" stays.
@@ -76,6 +86,7 @@ struct CSwapAccount: Decodable, Sendable {
     let lastGoodFetchedAt: String?
     let lastGoodAgeSeconds: Double?
     let planTier: String?      // "max" | "team" | "codex"; may be absent
+    let loginEndsAt: String?   // ISO 8601; the sign-in's fixed end date, may be absent
 }
 
 struct CSwapUsage: Decodable, Sendable {
@@ -179,7 +190,8 @@ extension AccountVM {
             meters: meters,
             switchArguments: wire.switchArgs,
             isCodex: number >= 99 || wire.organizationName == "OpenAI Codex",
-            planTier: wire.planTier
+            planTier: wire.planTier,
+            loginEndsAt: ResetsAtParser.parse(wire.loginEndsAt)
         )
     }
 }

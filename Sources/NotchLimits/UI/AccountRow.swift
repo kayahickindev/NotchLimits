@@ -80,12 +80,27 @@ struct AccountRow: View {
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(Ink.color(for: .critical))
             }
-        } else if account.isStale || account.meters.contains(where: { $0.resetsAt != nil }) {
+        } else if account.isStale || account.loginEndsAt != nil
+                    || account.meters.contains(where: { $0.resetsAt != nil }) {
             TimelineView(.everyMinute) { context in
-                Text(resetLine(now: context.date))
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(Ink.muted)
-                    .lineLimit(1)
+                if account.loginEndsSoon(now: context.date), let ends = account.loginEndsAt {
+                    HStack(spacing: 4) {
+                        Image(systemName: "clock.badge.exclamationmark")
+                            .font(.system(size: 9))
+                            .foregroundStyle(Ink.color(for: .warning))
+                        Text(ends > context.date
+                             ? "sign-in ends in \(Countdown.string(until: ends, now: context.date))"
+                             : "sign-in ended")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Ink.color(for: .warning))
+                            .lineLimit(1)
+                    }
+                } else {
+                    Text(resetLine(now: context.date))
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(Ink.muted)
+                        .lineLimit(1)
+                }
             }
         }
     }
