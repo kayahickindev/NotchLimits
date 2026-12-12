@@ -1,8 +1,6 @@
 # NotchLimits
 
-A macOS notch companion for Claude usage limits.
-
-Hover under the MacBook notch: it slowly stretches downward, then springs open into a liquid-glass panel that wraps around the notch, showing live Claude rate-limit usage for every account you have. Across the top, right under the notch, is one number: the Claude Code and Codex tokens this Mac has spent, rolling up live on an odometer. One row per account: the Claude spark, the account name, a big bold percentage for whichever window is closest to the limit, small bars for each window (5h, 7d, and scoped limits like Fable) with live reset countdowns, and a compact Switch button. Move away and it melts back into the notch.
+This fork of [NotchLimits](https://github.com/hperwin/NotchLimits) adds account grouping and Codex switching. Hover under the MacBook notch to see Claude and optional Codex limits. Each account shows its highest usage percentage, bars for 5h, 7d and scoped limits, and live reset times. The odometer counts Claude Code and Codex tokens on this Mac. Move away to close the panel.
 
 - **Zero permissions.** No Accessibility, no Screen Recording, no input monitoring. The hover detection is just polled `NSEvent.mouseLocation`.
 - **Zero dependencies** in the app itself. Pure SwiftUI + AppKit, no packages, about 3,000 lines of Swift.
@@ -10,21 +8,9 @@ Hover under the MacBook notch: it slowly stretches downward, then springs open i
 
 ## Where the data comes from
 
-NotchLimits renders data from [claude-swap](https://github.com/realiti4/claude-swap) (`cswap`), a third-party CLI that manages multiple Claude accounts and fetches their rate-limit usage. NotchLimits runs `cswap list --json` every 60 seconds and draws the result. Clicking a row's Switch button runs `cswap switch <slot> --json`, then refreshes the panel. It never reads or writes your credentials itself.
+NotchLimits polls [claude-swap](https://github.com/realiti4/claude-swap) (`cswap list --json`) every 60 seconds. **Switch** runs `cswap switch <slot> --json` for Claude, then refreshes. The CLI handles authentication.
 
-Optional: if you run `cswap` on a schedule (cron or launchd) and append its output to `~/Library/Logs/cswap-auto.log`, NotchLimits watches that file and refreshes a couple of seconds after each run instead of waiting for the next 60s poll. Without it the poll alone keeps the panel current.
-
-### Optional: a Codex row
-
-If you also use OpenAI's Codex CLI, [`Scripts/nl-usage`](Scripts/nl-usage) is an opt-in shim that adds a `codex` row to the panel. It runs `cswap list --json` and reads Codex's rate limits over `codex app-server` JSON-RPC (`account/rateLimits/read`) in parallel, then emits one merged document in cswap's wire schema with Codex as account slot 99. Codex handles its own token refresh, and the shim (Python stdlib only, no dependencies) never touches credentials. To opt in:
-
-```bash
-ln -s "$PWD/Scripts/nl-usage" ~/.local/bin/nl-usage
-```
-
-With Codex rows present the panel opens in two columns, Claude accounts on the left and Codex logins on the right, each under its own header; without them it is the single list. NotchLimits prefers `~/.local/bin/nl-usage` when it exists and behaves exactly as before when it doesn't. If a Codex read fails, the shim reuses its last snapshot for up to 30 minutes (shown as a stale row) or omits the row; cswap errors pass through untouched.
-
-So the setup is two steps:
+If a scheduled `cswap` job appends to `~/Library/Logs/cswap-auto.log`, the panel also refreshes seconds after each run.
 
 ```bash
 # 1. the data source
@@ -32,14 +18,27 @@ uv tool install claude-swap        # or: pipx install claude-swap
 cswap add                          # log in your account(s), see the claude-swap docs
 
 # 2. this app
-git clone https://github.com/hperwin/NotchLimits.git
+git clone https://github.com/kayahickindev/NotchLimits.git
 cd NotchLimits
 Scripts/install.sh                 # builds, ad-hoc signs, installs to /Applications, launches
 ```
 
-`Scripts/install.sh --launch-agent` also installs a login LaunchAgent so it starts at login.
+Add `--launch-agent` to start at login. If the panel has no rows, check `~/.local/bin/cswap list --json`.
 
-NotchLimits expects the `cswap` binary at `~/.local/bin/cswap`, which is where `uv tool install` and `pipx` put it. A panel that opens with a header but no account rows means cswap has no accounts configured yet.
+### Optional: a Codex row
+
+From the repo root, link [the shim](Scripts/nl-usage) (requires `/opt/homebrew/bin/python3`). NotchLimits prefers it over `cswap`.
+
+```bash
+ln -s "$PWD/Scripts/nl-usage" ~/.local/bin/nl-usage
+```
+
+The shim reads Claude plan types from cswap backups. The panel shows populated groups in order (Claude Max, Claude Team, Codex) or a single list for one group. Unknown Claude plans appear under Max.
+
+- **Managed logins** use cached `cswap codex list --json --cached` readings. **Switch** runs `cswap codex switch` for eligible logins. Pinned logins are read-only.
+- **Otherwise**, `codex app-server` reads the current login (slot 99). If that fails, the shim marks a snapshot up to 30 minutes old as stale. With no usable snapshot it omits the row.
+
+The shim passes through non-JSON `cswap` output and its exit code.
 
 ## Token counter
 
@@ -56,12 +55,12 @@ Nothing leaves your Mac, and the number only ever goes up. The first launch coun
 .build/debug/NotchLimits --tokens    # count once and print the totals and per-log offsets as JSON
 ```
 
-Set `NOTCHLIMITS_STATE_DIR` to keep a dev build's ledger apart from the installed app's, and `NOTCHLIMITS_USAGE_CMD` to point a dev build at any executable that answers `list --json` (for example a script that cats a fixture) instead of nl-usage or cswap.
+For development, `NOTCHLIMITS_STATE_DIR` isolates the ledger. `NOTCHLIMITS_USAGE_CMD` overrides the usage reader with any executable that accepts `list --json`.
 
 ## Requirements
 
 - macOS 26 (Tahoe) on Apple silicon. The panel uses the native `glassEffect` liquid glass. (An `.ultraThinMaterial` stand-in exists in the code, but only the headless `--snapshot` renderer uses it, because offscreen rendering cannot sample `glassEffect`.)
-- A notch is not strictly required: on a notchless Mac or in clamshell mode it falls back to a notch-sized band centered at the top of the menu bar screen, and it moves live when you close the lid, plug in a monitor, or change a resolution.
+- Without a notch or with the lid closed, hover at the top center of the menu bar display. The target follows display changes.
 - Xcode (the build uses `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build`).
 - [claude-swap](https://github.com/realiti4/claude-swap) 0.24+ (`cswap list --json`, schemaVersion 1).
 
