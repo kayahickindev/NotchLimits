@@ -24,7 +24,7 @@ struct MeterVM: Identifiable {
 
 struct AccountVM: Identifiable {
     let id: Int               // cswap slot number
-    let displayName: String   // alias ?? the full email address
+    let displayName: String   // the full email address ?? alias
     let email: String
     let isActive: Bool
     let needsRelogin: Bool    // usageStatus == "relogin_required"
@@ -153,12 +153,9 @@ extension AccountVM {
         guard let number = wire.number else { return nil }
         let email = wire.email ?? ""
 
-        let displayName: String
-        if let alias = wire.alias, !alias.isEmpty {
-            displayName = alias
-        } else {
-            displayName = email
-        }
+        // Every row is named by the email on the login; the alias is only a
+        // fallback for a row without one.
+        let displayName = email.isEmpty ? (wire.alias ?? "") : email
 
         let effectiveUsage = wire.usage ?? wire.lastGoodUsage
 
