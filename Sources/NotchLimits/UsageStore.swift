@@ -45,8 +45,21 @@ final class UsageStore: ObservableObject {
     var maxAccounts: [AccountVM] { accounts.filter { !$0.isCodex && $0.planTier != "team" } }
     /// Claude Team column: non-Codex accounts tagged "team".
     var teamAccounts: [AccountVM] { accounts.filter { !$0.isCodex && $0.planTier == "team" } }
-    /// Codex column: grouped by slot/org, unchanged from the two-column build.
-    var codexAccounts: [AccountVM] { accounts.filter(\.isCodex) }
+    /// Codex logins by seat, biggest allowance first: Pro, then Premium, then
+    /// Standard, then anything else; ties keep cswap's order.
+    var codexAccounts: [AccountVM] {
+        func rank(_ seat: String?) -> Int {
+            switch seat {
+            case "Pro": return 0
+            case "Premium": return 1
+            case "Standard": return 2
+            default: return 3
+            }
+        }
+        return accounts.filter(\.isCodex).enumerated()
+            .sorted { (rank($0.element.seatLabel), $0.offset) < (rank($1.element.seatLabel), $1.offset) }
+            .map(\.element)
+    }
 
     /// The columns that actually have rows, in order Max, Team, Codex. An
     /// empty group is dropped entirely — its header never renders. One or
