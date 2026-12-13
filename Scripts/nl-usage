@@ -205,6 +205,24 @@ def wire_usage(reading):
     return {"fiveHour": five, "sevenDay": seven, "scoped": scoped}
 
 
+def seat_label(plan):
+    """ChatGPT's plan id as the seat people buy: "pro" is the personal Pro
+    plan, a Business Premium seat reports a "...prolite" plan, and a plain
+    Business ("team") seat is Standard."""
+    plan = (plan or "").lower()
+    if not plan:
+        return None
+    if "prolite" in plan or "premium" in plan:
+        return "Premium"
+    if plan == "pro":
+        return "Pro"
+    if plan in ("team", "business", "self_serve_business", "enterprise"):
+        return "Standard"
+    if plan == "plus":
+        return "Plus"
+    return plan.replace("_", " ").title()
+
+
 def cswap_codex_rows():
     """One row per login `cswap codex` manages, or None to use the single
     live-login read instead."""
@@ -240,7 +258,9 @@ def cswap_codex_rows():
             "number": CODEX_ROW_BASE + number,
             "email": email,
             "organizationName": "OpenAI Codex",
-            "alias": "codex %s%s" % (email.split("@")[0] or "login", " · " + plan if plan else ""),
+            # Rows are named by the full email; the seat goes in its own tag.
+            "alias": email or "codex login",
+            "seatLabel": seat_label(plan),
             "active": active,
             # A login pinned to another home (Pro on plain `codex`) is shown
             # but never switched into the rotating home.
