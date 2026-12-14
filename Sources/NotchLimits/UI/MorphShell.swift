@@ -85,15 +85,7 @@ struct NotchWrapPanel: View {
     var body: some View {
         ZStack {
             shape(.outer).fill(Color.black).opacity(1 - glassAmount)
-            glassLayer
-                .overlay {
-                    // Stabilize the contrast of compact meters across bright
-                    // wallpapers while retaining the native glass refraction.
-                    LinearGradient(colors: [Color(red: 0.055, green: 0.075, blue: 0.11).opacity(0.31),
-                                            Color(red: 0.025, green: 0.04, blue: 0.07).opacity(0.46)],
-                                   startPoint: .top, endPoint: .bottom)
-                }
-                .opacity(glassAmount)
+            glassLayer.opacity(glassAmount)
         }
         .clipShape(shape(.outerMinusCutout), style: FillStyle(eoFill: true))
         .overlay {

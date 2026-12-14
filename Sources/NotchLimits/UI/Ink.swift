@@ -13,6 +13,20 @@ enum Ink {
 
     /// Claude brand coral — the spark logo and active-account accents.
     static let coral = Color(red: 0xD9 / 255.0, green: 0x77 / 255.0, blue: 0x57 / 255.0)
+
+    /// Match usage bars to the large percentage on the same row.
+    static func color(for severity: Severity) -> Color {
+        switch severity {
+        case .normal:
+            return Color.white.opacity(0.55)
+        case .warning:
+            return Color(red: 0xFA / 255.0, green: 0xB2 / 255.0, blue: 0x19 / 255.0)
+        case .serious:
+            return Color(red: 0xEC / 255.0, green: 0x83 / 255.0, blue: 0x5A / 255.0)
+        case .critical:
+            return Color(red: 0xD0 / 255.0, green: 0x3B / 255.0, blue: 0x3B / 255.0)
+        }
+    }
 }
 
 /// The Claude spark: 8 petals radiating from a shared center point, each

@@ -1,21 +1,22 @@
 # NotchLimits
 
-Hover under the MacBook notch to compare Claude and Codex accounts, see how much capacity is left and check when banked resets expire. Move away to close. This [NotchLimits](https://github.com/hperwin/NotchLimits) fork works with [cswap](https://github.com/kayahickindev/cswap).
+Hover under the MacBook notch to see Claude and Codex usage by email and check when banked resets expire. Move away to close. This [NotchLimits](https://github.com/hperwin/NotchLimits) fork works with [cswap](https://github.com/kayahickindev/cswap).
 
-![Capacity and Resets shown with the same four example accounts](Resources/dashboard.jpg)
+![Accounts and Resets shown with the same four example accounts](Resources/dashboard.jpg)
 
 ## Reading the panel
 
-**Capacity** opens first. The ring shows which eligible login has the most weekly quota left in each group. Every percentage and bar shows **remaining** capacity. Hover over a meter for usage and the local refill time. Hover over an account name for every reported limit, including any additional model limits that do not fit in the three columns.
+**Accounts** opens first. Each login stays in its usual plan or seat order. The bars show the percentage **used** in each window. The large percentage on the right shows the most-used window and changes to **FULL** at 100%.
 
-- Choose **Weekly left**, **Banked** or **Plan** to sort each group. Plan restores the original order, with Codex grouped by seat. Pinned, stale, signed-out and fully capped accounts cannot win the weekly comparison.
-- Select a name or meter to inspect a login. Use the return arrow to go back to the weekly leader. Only **Switch** changes accounts.
-- The eye button toggles between emails and stable slot numbers. Account emails start hidden. The app remembers your view, sort and privacy choices.
+- Click an email, the usage bars or the banked reset line to open that login’s refill times and expiration dates. Click again to collapse it. Multiple logins can stay open together.
+- Only **Switch** changes the active login. Pinned logins stay read-only. Codex seat labels distinguish logins that share an email.
+- Emails are visible by default. Hover over a row to use its eye button, or use **Hide emails** at the top for the whole panel. Individual hides are saved by slot number. When all emails are hidden, revealing just one lasts until the panel closes. **Show emails** restores all addresses.
+- The app remembers the selected view. Expanded dates collapse when you close the panel.
 
 **Resets** lists banked resets by expiry. The card compares the next known deadline with the scheduled refill on that account. Select any row to compare its deadline. A full reset counts once and is compared with the weekly window when available. Each card names the window used.
 
 - **24h** and **7 days** filter the list by time left. The next deadline stays visible above the list. Reopening starts with **All**.
-- An amber clock in Capacity flags an unpaused reset expiring in the next 24 hours. Select the expiry line to open its timeline. A ticket beside the group name opens all resets.
+- An amber reset indicator flags an unpaused reset expiring in the next 24 hours. The ticket beside the group name opens all resets.
 - A plus sign after a count means some balances are unavailable. A dash means unknown. Zero means a confirmed empty balance. Expired grants drop out while the panel is open. Unverified, signed-out and 30-minute-old readings cannot contribute to the total.
 - [Claude](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset) may report session, weekly, full or Fable resets. [Codex](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex) may initially report only a count. The panel never buys or spends a reset.
 
@@ -86,7 +87,7 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 swift build
 .build/debug/NotchLimits --demo-open              # launches straight to the open panel
 .build/debug/NotchLimits --demo-open --pin-open   # ...and keeps it open with no cursor on it
-.build/debug/NotchLimits --snapshot /tmp/capacity.png -dashboardMode capacity -showEmails NO
+.build/debug/NotchLimits --snapshot /tmp/accounts.png -dashboardMode accounts -showEmails NO
 .build/debug/NotchLimits --snapshot /tmp/resets.png -dashboardMode resets -showEmails NO
 ```
 

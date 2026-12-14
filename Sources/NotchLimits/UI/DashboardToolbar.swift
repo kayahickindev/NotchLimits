@@ -11,7 +11,7 @@ struct DashboardToolbar: View {
     let refresh: () -> Void
     let quit: () -> Void
 
-    static func height(columns: Int) -> CGFloat { columns >= 3 ? 68 : 100 }
+    static func height(columns: Int) -> CGFloat { columns > 1 ? TokenHero.height : 96 }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,7 +20,7 @@ struct DashboardToolbar: View {
                 if columns >= 2 {
                     HStack(spacing: 12) {
                         modes
-                        if columns >= 3 { choices }
+                        if columns >= 3 && settings.mode == .resets { choices }
                         Spacer()
                         utilities
                     }
@@ -32,8 +32,6 @@ struct DashboardToolbar: View {
                     Spacer()
                     utilities
                 }
-            } else if columns == 2 {
-                choices
             }
         }
         .padding(.horizontal, 16)
@@ -42,7 +40,7 @@ struct DashboardToolbar: View {
 
     private var modes: some View {
         HStack(spacing: 2) {
-            tab("Capacity", icon: "chart.bar.fill", mode: .capacity)
+            tab("Accounts", icon: "person.2.fill", mode: .accounts)
             tab(total.count > 0 && columns > 1 ? "Resets \(total.count)\(total.unknown > 0 ? "+" : "")" : "Resets",
                 icon: total.expiringSoon > 0 ? "clock.badge.exclamationmark" : "ticket.fill", mode: .resets)
                 .help(total.expiringSoon > 0 ? "\(total.expiringSoon) expiring within 24 hours" : "Compare expirations with refills")
@@ -57,7 +55,7 @@ struct DashboardToolbar: View {
         let selected = settings.mode == mode
         let urgent = mode == .resets && total.expiringSoon > 0
         return Button {
-            if mode == .capacity { settings.range = .all }
+            if mode == .accounts { settings.range = .all }
             settings.mode = mode
         } label: {
             HStack(spacing: 5) {
@@ -88,22 +86,22 @@ struct DashboardToolbar: View {
                 }
                 .fixedSize()
             }
-            Button { settings.privateMode.toggle() } label: {
+            Button { settings.toggleAllEmails() } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: settings.privateMode ? "eye.slash" : "eye")
+                    Image(systemName: settings.allHidden ? "eye.slash" : "eye")
                     if columns != 2 {
-                        Text(settings.privateMode ? "Emails hidden" : "Hide emails")
+                        Text(settings.allHidden ? "Show emails" : "Hide emails")
                     }
                 }
                 .font(.system(size: 11, weight: .semibold))
                 .padding(.horizontal, 9)
                 .frame(height: 25)
-                .foregroundStyle(settings.privateMode ? Ink.blue : Ink.secondary)
-                .background(Capsule().fill(settings.privateMode ? Ink.blue.opacity(0.12) : .white.opacity(0.06)))
-                .overlay(Capsule().stroke(settings.privateMode ? Ink.blue.opacity(0.24) : Ink.hairline, lineWidth: 0.7))
+                .foregroundStyle(settings.allHidden ? Ink.blue : Ink.secondary)
+                .background(Capsule().fill(settings.allHidden ? Ink.blue.opacity(0.12) : .white.opacity(0.06)))
+                .overlay(Capsule().stroke(settings.allHidden ? Ink.blue.opacity(0.24) : Ink.hairline, lineWidth: 0.7))
             }
-            .help(settings.privateMode ? "Show account emails" : "Hide emails and use stable slot numbers")
-            .accessibilityLabel(settings.privateMode ? "Show account emails" : "Hide account emails")
+            .help(settings.allHidden ? "Show account emails" : "Hide emails and use stable slot numbers")
+            .accessibilityLabel(settings.allHidden ? "Show account emails" : "Hide account emails")
             Button(action: refresh) {
                 Image(systemName: "arrow.clockwise").frame(width: 22, height: 24).contentShape(Rectangle())
             }
@@ -135,15 +133,9 @@ struct DashboardChoices: View {
 
     var body: some View {
         HStack(spacing: 1) {
-            if settings.mode == .capacity {
-                choice("Weekly left", "Usable accounts first, then most weekly capacity left", selected: settings.order == .weekly) { settings.order = .weekly }
-                choice("Banked", "Most confirmed resets first within each group", selected: settings.order == .banked) { settings.order = .banked }
-                choice("Plan", "Original account order, with Codex sorted by seat", selected: settings.order == .original) { settings.order = .original }
-            } else {
-                choice("All", "All confirmed resets, including those without an expiry", selected: settings.range == .all) { settings.range = .all }
-                choice("24h", "Resets expiring in the next 24 hours", selected: settings.range == .day) { settings.range = .day }
-                choice("7 days", "Resets expiring in the next 7 days", selected: settings.range == .week) { settings.range = .week }
-            }
+            choice("All", "All confirmed resets, including those without an expiry", selected: settings.range == .all) { settings.range = .all }
+            choice("24h", "Resets expiring in the next 24 hours", selected: settings.range == .day) { settings.range = .day }
+            choice("7 days", "Resets expiring in the next 7 days", selected: settings.range == .week) { settings.range = .week }
         }
         .padding(2)
         .background(.black.opacity(0.18), in: Capsule())
