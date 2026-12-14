@@ -1,19 +1,25 @@
 # NotchLimits
 
-This fork of [NotchLimits](https://github.com/hperwin/NotchLimits) adds account grouping, banked resets and Codex switching. Hover under the MacBook notch to see Claude and optional Codex limits. Each account shows its highest usage percentage, bars for 5h, 7d and scoped limits, and live reset times. The odometer counts Claude Code and Codex tokens on this Mac. Move away to close the panel.
+Hover under the MacBook notch to compare Claude and Codex accounts, see how much capacity is left and check when banked resets expire. Move away to close. This [NotchLimits](https://github.com/hperwin/NotchLimits) fork works with [cswap](https://github.com/kayahickindev/cswap).
 
-- **Zero permissions.** No Accessibility, no Screen Recording, no input monitoring. The hover detection is just polled `NSEvent.mouseLocation`.
-- **Zero dependencies** in the app itself. Pure SwiftUI + AppKit, no packages, about 3,000 lines of Swift.
-- **Interruptible everywhere.** The peek eases toward its build or melt target on timing matched to your dwell (about 0.55s in, faster back out) and retargets the moment you cross the hover boundary; the pop and close are real springs. Idle cost is a 20Hz point-in-rect check with nothing rendered.
+![Capacity and Resets shown with the same four example accounts](Resources/dashboard.jpg)
 
-## Banked resets
+## Reading the panel
 
-The mint ticket shows how many one-time resets each signed-in account holds and what they cover. Hover over the ticket for a breakdown with local expiration dates and any paused grants. The ordinary countdowns beside the meters still show when usage refills automatically.
+**Capacity** opens first. The ring shows which eligible login has the most weekly quota left in each group. Every percentage and bar shows **remaining** capacity. Hover over a meter for usage and the local refill time. Hover over an account name for every reported limit, including any additional model limits that do not fit in the three columns.
 
-- Each column totals confirmed resets. A plus sign means one or more balances are unavailable. Zero means the provider reported no remaining resets.
-- Expired grants drop out while the panel is open. A failed sign-in, a stale fallback or a reading older than 30 minutes cannot contribute to the total.
-- [Claude](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset) may report session, weekly, full or Fable resets. [Codex](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex) can return just a count before it supplies details. A full reset counts once even if it restores multiple windows.
-- This is a read-only display. The app never buys or spends a reset. Older versions of the reader still show the usual usage bars.
+- Choose **Weekly left**, **Banked** or **Plan** to sort each group. Plan restores the original order, with Codex grouped by seat. Pinned, stale, signed-out and fully capped accounts cannot win the weekly comparison.
+- Select a name or meter to inspect a login. Use the return arrow to go back to the weekly leader. Only **Switch** changes accounts.
+- The eye button toggles between emails and stable slot numbers. Account emails start hidden. The app remembers your view, sort and privacy choices.
+
+**Resets** lists banked resets by expiry. The card compares the next known deadline with the scheduled refill on that account. Select any row to compare its deadline. A full reset counts once and is compared with the weekly window when available. Each card names the window used.
+
+- **24h** and **7 days** filter the list by time left. The next deadline stays visible above the list. Reopening starts with **All**.
+- An amber clock in Capacity flags an unpaused reset expiring in the next 24 hours. Select the expiry line to open its timeline. A ticket beside the group name opens all resets.
+- A plus sign after a count means some balances are unavailable. A dash means unknown. Zero means a confirmed empty balance. Expired grants drop out while the panel is open. Unverified, signed-out and 30-minute-old readings cannot contribute to the total.
+- [Claude](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset) may report session, weekly, full or Fable resets. [Codex](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex) may initially report only a count. The panel never buys or spends a reset.
+
+The native SwiftUI and AppKit panel uses no third-party packages. It detects hover through `NSEvent.mouseLocation` without Accessibility, Screen Recording or Input Monitoring permissions.
 
 ## Where the data comes from
 
@@ -42,7 +48,7 @@ Link the [included reader](Scripts/nl-usage) after installing the app. It requir
 ln -s /Applications/NotchLimits.app/Contents/Resources/nl-usage ~/.local/bin/nl-usage
 ```
 
-The shim reads Claude plan types from cswap backups. The panel shows populated groups in order (Claude Max, Claude Team, Codex) or a single list for one group. Unknown Claude plans appear under Max.
+The shim reads Claude plan types from cswap backups. The panel shows populated groups in order (Claude Max, Claude Team, Codex). The first group is labeled Claude if it includes logins without a known plan.
 
 - **Managed logins** added with `cswap codex add` use cached `cswap codex list --json --cached` readings. If the cache is cold or all readings are over ten minutes old, the reader requests a refresh. **Switch** runs `cswap codex switch` for eligible logins. Pinned logins are read-only.
 - **Single login** setups use `cswap codex status --json` to read the current login (slot 99). If that fails, the shim marks a snapshot up to 30 minutes old as stale. With no usable snapshot it omits the row.
@@ -80,7 +86,8 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 swift build
 .build/debug/NotchLimits --demo-open              # launches straight to the open panel
 .build/debug/NotchLimits --demo-open --pin-open   # ...and keeps it open with no cursor on it
-.build/debug/NotchLimits --snapshot /tmp/nl.png   # headless render of the panel to a PNG, prints SNAPSHOT OK
+.build/debug/NotchLimits --snapshot /tmp/capacity.png -dashboardMode capacity -showEmails NO
+.build/debug/NotchLimits --snapshot /tmp/resets.png -dashboardMode resets -showEmails NO
 ```
 
 ## How the morph works

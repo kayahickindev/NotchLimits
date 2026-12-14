@@ -85,7 +85,15 @@ struct NotchWrapPanel: View {
     var body: some View {
         ZStack {
             shape(.outer).fill(Color.black).opacity(1 - glassAmount)
-            glassLayer.opacity(glassAmount)
+            glassLayer
+                .overlay {
+                    // Stabilize the contrast of compact meters across bright
+                    // wallpapers while retaining the native glass refraction.
+                    LinearGradient(colors: [Color(red: 0.055, green: 0.075, blue: 0.11).opacity(0.31),
+                                            Color(red: 0.025, green: 0.04, blue: 0.07).opacity(0.46)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
+                .opacity(glassAmount)
         }
         .clipShape(shape(.outerMinusCutout), style: FillStyle(eoFill: true))
         .overlay {
@@ -211,9 +219,7 @@ struct MorphShell: View {
     /// by that inset too, so the guaranteed ≥320pt content region still
     /// holds below the inset rather than being eaten by it.
     private var openHeightEstimate: CGFloat {
-        let count = CGFloat(store.listRowCount)
-        let content = notchHeight + PanelContent.chromeHeight
-            + count * AccountRow.height(showsBanked: store.showsBanked) + max(0, count - 1)
+        let content = notchHeight + PanelContent.estimatedHeight(store: store)
         return min(max(content, Self.minOpenHeight + notchHeight), maxOpenHeight + notchHeight)
     }
 
@@ -234,7 +240,7 @@ struct MorphShell: View {
             if contentOpacity > 0 || engine.phase == .open {
                 PanelContent(
                     store: store, tokens: tokens, onQuit: onQuit, width: openWidth, notchHeight: notchHeight,
-                    maxListHeight: maxOpenHeight - PanelContent.chromeHeight
+                    maxBodyHeight: maxOpenHeight
                 )
                     .frame(width: openWidth, alignment: .top)
                     // The content's natural height, before the clip below.
