@@ -22,56 +22,13 @@ extension AccountVM {
         }
         return ["switch", String(id), "--json"]
     }
-
-    func eligible(at now: Date) -> Bool {
-        hasFreshUsage(at: now) && (isActive || switchCommand(at: now) != nil)
-    }
-
-    /// A full model-specific meter only blocks that model. A full shared
-    /// session or weekly meter rules the account out for ordinary use.
-    func hasRoom(at now: Date) -> Bool {
-        eligible(at: now)
-            && (weekly?.remaining ?? 0) > 0 && (session?.remaining ?? 100) > 0
-    }
 }
 
-enum CapacityOrder: String, CaseIterable {
-    case weekly, banked, original
-}
-
-/// The same time and accounts drive the lead recommendation and the rows.
+/// The visible accounts stay in the reader's plan and seat order. Only
+/// the separate Resets view sorts entries by their expiration time.
 struct DashboardColumn {
     let accounts: [AccountVM]
     let now: Date
-
-    var leader: AccountVM? {
-        ordered(by: .weekly).first { $0.hasRoom(at: now) }
-    }
-
-    private func rank(_ row: AccountVM) -> Int {
-        if !row.hasFreshUsage(at: now) { return 3 }
-        if !row.eligible(at: now) { return 2 }
-        return row.hasRoom(at: now) ? 0 : 1
-    }
-
-    func ordered(by order: CapacityOrder) -> [AccountVM] {
-        if order == .original { return accounts }
-        return accounts.sorted { a, b in
-            if order == .banked {
-                // Keep pinned and unverified logins below the movable ones.
-                let left = max(1, rank(a)), right = max(1, rank(b))
-                if left != right { return left < right }
-                let x = a.resetSummary(now: now)?.count ?? -1
-                let y = b.resetSummary(now: now)?.count ?? -1
-                if x != y { return x > y }
-            }
-            let left = rank(a), right = rank(b)
-            if left != right { return left < right }
-            let lhs = a.weekly?.remaining ?? -1, rhs = b.weekly?.remaining ?? -1
-            if lhs != rhs { return lhs > rhs }
-            return a.isActive && !b.isActive
-        }
-    }
 }
 
 enum ResetRange: String, CaseIterable {
@@ -146,32 +103,80 @@ extension AccountVM {
 }
 
 struct DashboardPreferences: Equatable {
-    enum Mode: String { case capacity, resets }
+    enum Mode: String { case accounts, resets }
 
-    var mode: Mode = .capacity
-    var order: CapacityOrder = .weekly
+    var mode: Mode = .accounts
     var range: ResetRange = .all
-    var privateMode = true
+    var privateMode = false
+
+    // Slot numbers can be reused. A replacement login must never inherit
+    // the old one's open detail or a temporary email reveal.
+    struct Login: Hashable {
+        let slot: Int
+        let name: String
+        init(_ account: AccountVM) {
+            slot = account.id
+            name = account.displayName
+        }
+    }
+
+    private(set) var expanded = Set<Login>()
+    private(set) var revealed = Set<Login>()
+    // Persist only explicit hides, keyed by slot. A temporary reveal while
+    // sharing the screen lasts until the panel closes.
+    private(set) var hiddenSlots = Set<Int>()
+
+    func isExpanded(_ account: AccountVM) -> Bool {
+        expanded.contains(Login(account))
+    }
+
+    mutating func toggleDetails(for account: AccountVM) {
+        expanded.formSymmetricDifference([Login(account)])
+    }
+
+    func hidesEmail(for account: AccountVM) -> Bool {
+        privateMode ? !revealed.contains(Login(account)) : hiddenSlots.contains(account.id)
+    }
+
+    func name(for account: AccountVM) -> String {
+        account.name(privateMode: hidesEmail(for: account))
+    }
+
+    mutating func toggleEmail(for account: AccountVM) {
+        if privateMode {
+            revealed.formSymmetricDifference([Login(account)])
+        } else {
+            hiddenSlots.formSymmetricDifference([account.id])
+        }
+    }
+
+    var allHidden: Bool { privateMode && revealed.isEmpty }
+
+    mutating func toggleAllEmails() {
+        privateMode = !allHidden
+        hiddenSlots.removeAll()
+        revealed.removeAll()
+    }
 
     func errorText(_ raw: String?) -> String? {
         guard let raw else { return nil }
         // Failed switches can include the address or a local path.
-        return privateMode ? "Account update failed. Refresh to retry." : raw
+        return privateMode || !hiddenSlots.isEmpty ? "Account update failed. Refresh to retry." : raw
     }
 }
 
 extension DashboardPreferences {
     static func load(from defaults: UserDefaults = .standard) -> Self {
-        Self(mode: Mode(rawValue: defaults.string(forKey: "dashboardMode") ?? "") ?? .capacity,
-             order: CapacityOrder(rawValue: defaults.string(forKey: "capacityOrder") ?? "") ?? .weekly,
+        Self(mode: Mode(rawValue: defaults.string(forKey: "dashboardMode") ?? "") ?? .accounts,
              range: ResetRange(rawValue: defaults.string(forKey: "resetRange") ?? "") ?? .all,
-             privateMode: !defaults.bool(forKey: "showEmails"))
+             privateMode: defaults.object(forKey: "showEmails") != nil && !defaults.bool(forKey: "showEmails"),
+             hiddenSlots: Set(defaults.array(forKey: "hiddenAccountSlots") as? [Int] ?? []))
     }
 
     func save(to defaults: UserDefaults = .standard) {
         defaults.set(!privateMode, forKey: "showEmails")
         defaults.set(mode.rawValue, forKey: "dashboardMode")
-        defaults.set(order.rawValue, forKey: "capacityOrder")
+        defaults.set(hiddenSlots.sorted(), forKey: "hiddenAccountSlots")
         // Time filters apply only to this visit. A future open should
         // never appear to have no banked resets because of an old filter.
     }

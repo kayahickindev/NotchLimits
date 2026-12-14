@@ -18,10 +18,10 @@ extension AccountVM {
         }.joined(separator: " · ")
     }
 
-    func capacityDescription(at now: Date) -> String {
+    func usageDescription(at now: Date) -> String {
         let stale = !hasFreshUsage(at: now)
         let meters = self.meters.map { meter in
-            var line = "\(meter.label) · \(meter.remainingLabel) left"
+            var line = "\(meter.label) · \(meter.usedLabel) used"
             if let date = meter.resetsAt, date > now, !stale {
                 line += " · Refills \(date.formatted(date: .abbreviated, time: .shortened))"
             }
@@ -36,213 +36,231 @@ extension AccountVM {
     }
 }
 
-struct CapacityGrid {
-    let labels: [String]
-    func width(_ label: String) -> CGFloat {
-        if labels.count <= 2 { return 56 }
-        switch label {
-        case "7d": return 54
-        case "5h": return 40
-        default: return 49
-        }
-    }
-
-    init(_ accounts: [AccountVM]) {
-        let available = Set(accounts.flatMap { $0.meters.map(\.label) })
-        let shared = ["7d", "5h", "Fable"].filter(available.contains)
-        labels = Array((shared + available.subtracting(shared).sorted()).prefix(3))
-    }
-
-    @MainActor var headings: some View {
-        HStack(spacing: 8) {
-            Text("Account").frame(maxWidth: .infinity, alignment: .leading)
-            ForEach(labels, id: \.self) { label in
-                Text((label == "7d" ? "Weekly" : label) + " left")
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.88)
-                    .frame(width: width(label), alignment: .leading)
-            }
-            Text("Banked").frame(width: 67, alignment: .trailing)
-        }
-        .font(.system(size: 10.5, weight: .semibold))
-        .foregroundStyle(Ink.secondary)
-        .padding(.horizontal, 10)
-        .frame(height: PanelContent.listHeading)
-    }
-}
-
+/// Keep the compact account in place while its dates are expanded. Only
+/// the explicit Switch button can change the active login.
 struct AccountRow: View {
-    static let height: CGFloat = 65
     let account: AccountVM
-    let grid: CapacityGrid
     let now: Date
-    let privateMode: Bool
-    let selected: Bool
     let switching: Int?
-    let select: () -> Void
+    let showsBanked: Bool
+    @Binding var settings: DashboardPreferences
     let onSwitch: () -> Void
 
     @State private var hovering = false
-
-    private var label: String { account.name(privateMode: privateMode) }
+    private var expanded: Bool { settings.isExpanded(account) }
+    private var hidden: Bool { settings.hidesEmail(for: account) }
+    private var name: String { settings.name(for: account) }
     private var stale: Bool { !account.hasFreshUsage(at: now) }
-    private var activeTint: Color { account.isCodex ? Ink.mint : Ink.coral }
+    private var requiresSignIn: Bool { account.requiresSignIn(at: now) }
+
+    static func baseHeight(banked: Bool) -> CGFloat { banked ? 80 : 64 }
+
+    static func height(for account: AccountVM, now: Date, banked: Bool, expanded: Bool) -> CGFloat {
+        baseHeight(banked: banked) + (expanded ? AccountDates.height(for: account, now: now) : 0)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Button(action: select) {
-                        Text(label)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(Ink.primary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .top, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        identity
+                        Button(action: toggleDetails) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                meters
+                                closingLine
+                            }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Inspect \(label)\n" + account.capacityDescription(at: now))
-                    .accessibilityLabel("Inspect \(label)")
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    HStack(spacing: 5) {
-                        accountAction
-                        if let seat = account.seatLabel { SeatTag(label: seat) }
-                    }
-                    .frame(height: 18)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Button(action: select) {
-                    HStack(spacing: 8) {
-                        ForEach(grid.labels, id: \.self) { key in
-                            MeterBar(meter: account.meters.first { $0.label == key }, expired: stale, now: now)
-                                .frame(width: grid.width(key))
                         }
-                        balance.frame(width: 67, alignment: .trailing)
+                        .help(account.usageDescription(at: now))
+                        .accessibilityLabel(account.usageDescription(at: now))
                     }
-                    .contentShape(Rectangle())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    peakAndAction
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Inspect \(label). \(account.capacityDescription(at: now))")
-                .accessibilityAddTraits(selected ? .isSelected : [])
+                if showsBanked {
+                    Button(action: toggleDetails) {
+                        HStack(spacing: 5) {
+                            BankedLine(account: account, now: now)
+                            disclosure
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityHint(expanded ? "Collapse dates" : "Show refill and expiration dates")
+                }
             }
-            bottomLine
-                .font(.system(size: 10, weight: .medium))
-                .lineLimit(1)
-                .frame(height: 13)
+            .frame(height: Self.baseHeight(banked: showsBanked))
+            if expanded { AccountDates(account: account, now: now) }
         }
         .padding(.horizontal, 10)
-        .frame(height: Self.height)
         .monospacedDigit()
-        .background {
-            RoundedRectangle(cornerRadius: 11)
-                .fill(selected ? Ink.blue.opacity(0.115) : hovering ? .white.opacity(0.055) :
-                      account.isActive ? activeTint.opacity(0.085) : .clear)
-                .overlay(RoundedRectangle(cornerRadius: 11).stroke(selected ? Ink.blue.opacity(0.33) : .clear, lineWidth: 0.8))
-        }
+        .buttonStyle(.plain)
+        .background(RoundedRectangle(cornerRadius: 12)
+            .fill(account.isActive ? Ink.coral.opacity(0.08) : expanded ? .white.opacity(0.055) :
+                  hovering ? .white.opacity(0.035) : .clear))
         .onHover { hovering = $0 }
     }
 
-    @ViewBuilder
-    private var accountAction: some View {
-        if account.requiresSignIn(at: now) {
-            badge("Sign in", tint: Ink.low)
-        } else if account.isPinned {
-            badge("Pinned", tint: Ink.secondary)
-                .help("This login stays in its own Codex home.")
-        } else if account.isActive {
-            badge("Active", tint: activeTint)
-        } else if account.switchCommand(at: now) != nil {
-            Button(action: onSwitch) {
-                Text(switching == account.id ? "…" : "Switch")
-                    .font(.system(size: 10, weight: .semibold))
-                    .frame(width: 48, height: 18)
-                    .background(Capsule().fill(.white.opacity(0.08)))
-                    .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 0.6))
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Ink.primary)
-            .disabled(switching != nil)
-            .accessibilityLabel("Switch to \(label)")
-            .help("Switch to \(label)")
-        } else {
-            badge("Read only", tint: Ink.secondary)
-        }
+    private func toggleDetails() {
+        settings.toggleDetails(for: account)
     }
 
-    private func badge(_ text: String, tint: Color) -> some View {
-        Text(text).font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 7)
-            .frame(height: 18)
-            .background(Capsule().fill(tint.opacity(0.13)))
+    private var disclosure: some View {
+        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            .font(.system(size: 8.5, weight: .semibold))
+            .foregroundStyle(hovering ? Ink.primary : Ink.muted)
+            .accessibilityHidden(true)
     }
 
-    @ViewBuilder
-    private var balance: some View {
-        if let summary = account.resetSummary(now: now) {
-            if summary.count > 0 {
-                VStack(alignment: .trailing, spacing: 3) {
-                    Text(summary.compact)
-                        .foregroundStyle(Ink.mint)
-                        .font(.system(size: 11.5, weight: .semibold))
+    private var identity: some View {
+        HStack(spacing: 4) {
+            Button(action: toggleDetails) {
+                HStack(spacing: 6) {
+                    Group {
+                        if account.isCodex { OpenAIMark() } else { ClaudeSpark() }
+                    }
+                    .foregroundStyle(account.isActive && !requiresSignIn ? Ink.coral : .white.opacity(0.24))
+                    .frame(width: 13, height: 13)
+                    .shadow(color: Ink.coral.opacity(account.isActive && !requiresSignIn ? 0.5 : 0), radius: 5)
+                    Text(name)
+                        .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
-                    if summary.paused > 0 {
-                        Text("\(summary.paused) paused").foregroundStyle(Ink.amber)
-                    } else if let expiry = summary.nextExpiry {
-                        let soon = ResetRange.day.includes(expiry, now: now)
-                        Text(soon ? Countdown.string(until: expiry, now: now) : expiry.formatted(.dateTime.month(.abbreviated).day()))
-                            .foregroundStyle(soon ? Ink.amber : Ink.secondary)
-                    }
+                        .truncationMode(.middle)
+                    if let seat = account.seatLabel { SeatTag(label: seat) }
+                    if !showsBanked { disclosure }
+                    Spacer(minLength: 0)
                 }
-                .font(.system(size: 10, weight: .medium))
-                .help(summary.detail)
-            } else {
-                Text("0").font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.secondary).help("No banked resets")
+                .contentShape(Rectangle())
             }
-        } else {
-            Text("–").foregroundStyle(Ink.muted).help("Reset balance unavailable")
+            .accessibilityLabel("\(expanded ? "Collapse" : "Expand") \(name)")
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .help(hidden ? name : "\(name) · \(account.name(privateMode: true))")
+            Button { settings.toggleEmail(for: account) } label: {
+                Image(systemName: hidden ? "eye.slash" : "eye")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Ink.secondary)
+                    .frame(width: 20, height: 17)
+                    .contentShape(Rectangle())
+            }
+            .opacity(hovering || hidden ? 1 : 0)
+            .help(hidden ? "Show this email" : "Hide this email")
+            .accessibilityLabel(hidden ? "Show email for \(name)" : "Hide email for \(name)")
         }
     }
 
     @ViewBuilder
-    private var bottomLine: some View {
-        if account.requiresSignIn(at: now) {
-            Label("Sign in again to check usage", systemImage: "exclamationmark.triangle.fill")
+    private var meters: some View {
+        if !account.meters.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                meterLine(width: 56)
+                meterLine(width: 43)
+                meterLine(width: 30)
+            }
+            .opacity(stale ? 0.63 : 1)
+        }
+    }
+
+    private func meterLine(width: CGFloat) -> some View {
+        HStack(spacing: 6) {
+            ForEach(account.meters.prefix(3)) { meter in
+                MeterBar(meter: meter, width: width)
+            }
+            if account.meters.count > 3 {
+                Text("+\(account.meters.count - 3)")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Ink.secondary)
+            }
+        }.fixedSize()
+    }
+
+    @ViewBuilder
+    private var closingLine: some View {
+        if requiresSignIn {
+            Label("Sign in again", systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(Ink.low)
         } else if account.loginEndsSoon(now: now), let end = account.loginEndsAt {
-            Label("Sign-in ends in \(Countdown.string(until: end, now: now))",
-                  systemImage: "clock.badge.exclamationmark")
+            Label("Sign-in ends in \(Countdown.string(until: end, now: now))", systemImage: "clock.badge.exclamationmark")
+                .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(Ink.amber)
+                .lineLimit(1)
         } else if stale {
-            Text("Usage out of date · Balance unavailable").foregroundStyle(Ink.amber)
+            Text("Usage out of date").font(.system(size: 10, weight: .medium)).foregroundStyle(Ink.amber)
         } else {
-            let refills = account.refillLine(now: now)
-            Text(refills.isEmpty ? "No refill time reported" : refills)
-                .foregroundStyle(Ink.muted)
-                .help(refills)
+            let times = account.refillLine(now: now)
+            Text(times.isEmpty ? "No refill time reported" : times)
+                .font(.system(size: 9.5, weight: .medium))
+                .lineLimit(1)
+                .foregroundStyle(Ink.secondary)
         }
+    }
+
+    private var peakAndAction: some View {
+        VStack(alignment: .trailing, spacing: 1) {
+            if let peak = account.peak {
+                Text(peak.pct >= 100 ? "FULL" : peak.usedLabel)
+                    .font(.system(size: peak.pct >= 100 ? 15 : 17, weight: .bold))
+                    .foregroundStyle(stale ? Ink.muted : peak.severity == .normal ? Ink.primary : Ink.color(for: peak.severity))
+                    .help("\(peak.label) · \(peak.usedLabel) used")
+                Text(peak.label)
+                    .font(.system(size: 9, weight: .medium))
+                    .lineLimit(1).foregroundStyle(Ink.muted)
+            }
+            if !requiresSignIn {
+                if account.isActive {
+                    pill("Active", tint: Ink.coral)
+                } else if account.isPinned {
+                    pill("Pinned", tint: Ink.secondary)
+                        .help("This login stays in its own Codex home.")
+                } else if account.switchCommand(at: now) != nil {
+                    Button(action: onSwitch) {
+                        pill(switching == account.id ? "…" : "Switch", tint: Ink.primary)
+                            .contentShape(Capsule())
+                    }
+                    .disabled(switching != nil)
+                    .accessibilityLabel("Switch to \(name)")
+                    .help("Switch to \(name)")
+                }
+            }
+        }
+        .frame(width: 48, alignment: .trailing)
+    }
+
+    private func pill(_ text: String, tint: Color) -> some View {
+        Text(text)
+            .font(.system(size: 9, weight: .semibold))
+            .frame(width: 46, height: 17)
+            .foregroundStyle(tint)
+            .background(Capsule().fill(tint.opacity(account.isActive ? 0.14 : 0.08)))
+            .overlay(Capsule().stroke(.white.opacity(account.isActive ? 0 : 0.14), lineWidth: 0.5))
     }
 }
 
+/// The ChatGPT seat behind a Codex login. Premium and Pro carry color so the
+/// bigger allowances stand out; Standard stays neutral.
 struct SeatTag: View {
     let label: String
 
     private var tint: Color {
         switch label {
-        case "Premium": Ink.mint
-        case "Pro": Ink.blue
-        default: Ink.secondary
+        case "Premium": return Ink.mint
+        case "Pro": return Color(red: 0.82, green: 0.74, blue: 1)
+        default: return Ink.secondary
         }
     }
 
     var body: some View {
         Text(label)
-            .font(.system(size: 9, weight: .semibold))
-            .lineLimit(1)
+            .font(.system(size: 8, weight: .bold))
             .foregroundStyle(tint)
+            .padding(.horizontal, 5)
+            .frame(height: 13)
+            .background(Capsule().fill(tint.opacity(0.16)))
+            .overlay(Capsule().stroke(tint.opacity(0.35), lineWidth: 0.5))
+            .fixedSize()
             .accessibilityLabel("\(label) seat")
     }
 }

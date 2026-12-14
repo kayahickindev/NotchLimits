@@ -2,12 +2,29 @@ import Foundation
 
 // View models — the shared interface the UI codes against.
 
+enum Severity: Equatable {
+    case normal, warning, serious, critical
+
+    /// <60 normal, <85 warning, <100 serious, else critical.
+    static func `for`(pct: Double) -> Severity {
+        if pct < 60 { return .normal }
+        if pct < 85 { return .warning }
+        if pct < 100 { return .serious }
+        return .critical
+    }
+}
+
 struct MeterVM: Identifiable {
     let id: String            // "\(accountNumber)-\(label)"
     let label: String         // "5h" | "7d" | "Fable"
     let pct: Double           // 0...100, clamped
     let resetsAt: Date?
-    var remaining: Double { 100 - pct }
+    var severity: Severity { .for(pct: pct) }
+    var usedLabel: String {
+        if pct > 0 && pct < 1 { return "<1%" }
+        if pct > 99 && pct < 100 { return ">99%" }
+        return "\(Int(pct.rounded()))%"
+    }
 }
 
 struct AccountVM: Identifiable {
@@ -18,6 +35,7 @@ struct AccountVM: Identifiable {
     let isStale: Bool         // last-good or unverified reading
     let canSwitch: Bool       // false for display-only synthetic rows
     let meters: [MeterVM]     // always ordered 5h, 7d, then scoped by name
+    var peak: MeterVM? { meters.max { $0.pct < $1.pct } }
     /// Codex rows from nl-usage include the expected managed-login command.
     var switchArguments: [String]? = nil
     /// An OpenAI Codex row from nl-usage (slot 99, or 100 + n per login),

@@ -76,6 +76,9 @@ final class UsageStore: ObservableObject {
     /// (an empty single column) so the panel never collapses to nothing.
     var columnCount: Int { max(1, visibleColumns.count) }
 
+    /// Readers without one-time reset data retain the shorter row.
+    var showsBanked: Bool { accounts.contains { $0.bankedResets != nil } }
+
     /// Rows in the tallest column: the panel's height follows it.
     var listRowCount: Int {
         visibleColumns.map(\.accounts.count).max() ?? accounts.count

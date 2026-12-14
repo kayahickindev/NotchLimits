@@ -56,7 +56,8 @@ struct ResetTimeline: View {
                 .foregroundStyle(Ink.primary)
                 .truncationMode(.middle)
                 .lineLimit(1)
-                .help(label)
+                .minimumScaleFactor(0.85)
+                .help([label, event.account.seatLabel].compactMap { $0 }.joined(separator: " · "))
             if followingSelection {
                 Button(action: clear) {
                     Image(systemName: "arrow.uturn.backward.circle.fill")
@@ -185,11 +186,16 @@ struct ResetRow: View {
                     .frame(width: 29, height: 29)
                     .background((grant.paused ? Ink.amber : Ink.mint).opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(grant.title + (grant.paused ? " · Paused" : ""))
-                        .font(.system(size: 12.5, weight: .semibold))
+                    HStack(spacing: 5) {
+                        Text(grant.title + (grant.paused ? " · Paused" : ""))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .minimumScaleFactor(0.9)
+                        if let seat = event.account.seatLabel { SeatTag(label: seat) }
+                    }
                     Text(label)
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.secondary)
                         .truncationMode(.middle)
+                        .minimumScaleFactor(0.85)
                 }
                 Spacer(minLength: 3)
                 if let expiry = grant.expiry {
