@@ -1,284 +1,294 @@
 import SwiftUI
 
-/// The open-state panel content: token hero, header, account rows, footer.
-/// Laid out at its natural intrinsic height (MorphShell owns the height cap
-/// and clips to it; Snapshot passes the same list cap). `width`
-/// tracks the wrap shape's actual open width (`openWidth(notchWidth:
-/// columns:)`), since that varies by machine and by how many columns have
-/// rows. `notchHeight` insets all content below the physical notch band
-/// (also machine-varying) so nothing ever sits above the cutout — the band
-/// beside/around the notch stays pure contentless glass. When more than one
-/// account group has rows the list splits into side-by-side columns —
-/// Claude Max, Claude Team, Codex, in that order, empty groups dropped —
-/// each under its own header, while the hero and footer keep the full width.
-/// A single non-empty group falls back to the original one-column list.
 @MainActor
 struct PanelContent: View {
     @ObservedObject var store: UsageStore
-    /// Not observed here: TokenHero observes it, so a ticking total redraws
-    /// the hero alone, never the account rows.
     let tokens: TokenStore
     var onQuit: () -> Void = {}
     var width: CGFloat = 396
     var notchHeight: CGFloat = 32
-    /// Vertical space available for the account list (panel cap minus
-    /// hero/header/footer). nil = lay out naturally.
-    /// When the rows outgrow it, the live list scrolls, never clips.
-    var maxListHeight: CGFloat? = nil
-    /// Snapshot turns this off: ImageRenderer draws a ScrollView's content
-    /// as nothing, so its capped list shows the top rows that fit instead.
+    var maxBodyHeight: CGFloat = 560
     var scrollsList = true
+    @State private var settings = DashboardPreferences.load()
 
-    static let headerHeight: CGFloat = 44
-    static let footerHeight: CGFloat = 26
-    /// Hero + header + footer: everything but the account list.
-    static let chromeHeight = TokenHero.height + headerHeight + footerHeight
-
-    /// Per-column width, narrowed from the old single-column 405 so three
-    /// columns plus two gaps clear a 14" MacBook Pro (~1512pt) and the
-    /// synthetic band with the window's side margins. The floor is the row's
-    /// own content: up to three meters (a Max account carries 5h · 7d ·
-    /// Fable), the big percentage and the Switch button must not clip, though
-    /// the longest emails may ellipsize. 185 (the notch) + 210 = 395 sits
-    /// just above that floor; three of them total 1209pt open / 1289pt
-    /// window, which centers on a 1512pt screen with ~110pt to spare a side.
-    static func columnWidth(notchWidth: CGFloat) -> CGFloat { notchWidth + 210 }
-    static let columnGap: CGFloat = 12
-    /// Open width for `columns` (1, 2, or 3) side-by-side columns.
+    static let columnGap: CGFloat = 8
+    static let columnHeading: CGFloat = 39
+    static let footerHeight: CGFloat = 36
+    static let listHeading: CGFloat = 28
     static func openWidth(notchWidth: CGFloat, columns: Int) -> CGFloat {
-        let n = CGFloat(max(1, columns))
-        return columnWidth(notchWidth: notchWidth) * n + columnGap * (n - 1)
+        let count = CGFloat(max(1, columns))
+        return max(395, notchWidth + 210) * count + columnGap * (count - 1)
     }
 
-    /// The width of one column given the current total `width` and how many
-    /// columns share it — the inverse of `openWidth`, so the columns tile the
-    /// panel exactly whether there are 1, 2, or 3 of them.
-    private func columnWidth(count: Int) -> CGFloat {
-        let n = CGFloat(max(1, count))
-        return (width - Self.columnGap * (n - 1)) / n
+    static func fixedHeight(columns: Int, mode: DashboardPreferences.Mode) -> CGFloat {
+        DashboardToolbar.height(columns: columns) + columnHeading + listHeading + footerHeight
+            + (mode == .capacity ? CapacitySummary.height : ResetTimeline.height)
+    }
+
+    static func estimatedHeight(store: UsageStore) -> CGFloat {
+        let mode = DashboardPreferences.load().mode
+        let rows = mode == .capacity
+            ? CGFloat(store.listRowCount) * AccountRow.height
+            : CGFloat(store.visibleColumns.map { column in
+                column.accounts.reduce(0) { $0 + ($1.bankedResets?.count ?? 0) }
+            }.max() ?? 0) * ResetRow.height
+        return fixedHeight(columns: store.columnCount, mode: mode) + rows
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            TokenHero(tokens: tokens)
-            if store.columnCount >= 2 {
-                columnHeaders
-            } else {
-                header
+            TimelineView(.everyMinute) { context in
+                let now = max(context.date, Date())
+                let total = BankedTotal(accounts: store.accounts, now: now)
+                VStack(spacing: 0) {
+                    DashboardToolbar(settings: $settings, tokens: tokens, total: total,
+                                     columns: store.columnCount, lastUpdated: store.lastUpdated,
+                                     refresh: store.refreshNow, quit: onQuit)
+                    if store.accounts.isEmpty {
+                        VStack(spacing: 8) {
+                            Image(systemName: "person.2").font(.system(size: 24))
+                            Text(store.lastUpdated == nil && store.fetchError == nil ? "Checking accounts…" : "No accounts available")
+                            Text("Check your cswap logins, then refresh.")
+                                .font(.system(size: 11)).foregroundStyle(Ink.secondary)
+                        }.frame(height: 184)
+                    } else {
+                        columns(now: now)
+                    }
+                    footer(now: now, total: total)
+                }
             }
-            accountsList
-            footer
         }
         .padding(.top, notchHeight)
         .frame(width: width)
         .fontDesign(.rounded)
+        .foregroundStyle(Ink.primary)
+        .onChange(of: settings) { _, next in next.save() }
     }
 
-    // MARK: - Header
-
-    private var header: some View {
-        HStack(spacing: 8) {
-            columnHeaderIcon(store.visibleColumns.first?.kind ?? .max).frame(width: 16, height: 16)
-            Text(store.visibleColumns.first?.kind == .codex ? "Codex" : "Claude Limits")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Ink.primary)
-
-            if store.showsBanked { BankedHeader(accounts: store.accounts) }
-            Spacer(minLength: 8)
-
-            headerControls
-        }
-        .padding(.horizontal, 16)
-        .frame(height: Self.headerHeight)
-    }
-
-    /// One header per visible column — "Claude Max" / "Claude Team" / "Codex"
-    /// over their own column, each sized the same as the rows beneath it. The
-    /// shared controls (updated time, refresh, quit) ride the far right of
-    /// the last column only.
-    private var columnHeaders: some View {
-        let columns = store.visibleColumns
-        return HStack(spacing: Self.columnGap) {
-            ForEach(Array(columns.enumerated()), id: \.offset) { index, column in
-                columnHeader(kind: column.kind, accounts: column.accounts, isLast: index == columns.count - 1)
-                    .frame(width: columnWidth(count: columns.count))
+    private func columns(now: Date) -> some View {
+        let groups = store.visibleColumns
+        let columnWidth = (width - CGFloat(groups.count - 1) * Self.columnGap) / CGFloat(groups.count)
+        let fixed = Self.fixedHeight(columns: groups.count, mode: settings.mode)
+        let listCap = max(60, maxBodyHeight - fixed)
+        return HStack(alignment: .top, spacing: Self.columnGap) {
+            ForEach(groups, id: \.kind) { group in
+                DashboardGroup(kind: group.kind, column: DashboardColumn(accounts: group.accounts, now: now),
+                               single: groups.count == 1, settings: $settings, switching: store.switchingAccount,
+                               switchTo: { store.switchTo(accountNumber: $0) }, cap: listCap, scrolls: scrollsList)
+                .frame(width: columnWidth)
             }
         }
-        .frame(height: Self.headerHeight)
     }
 
-    @ViewBuilder
-    private func columnHeader(kind: UsageStore.PanelColumn, accounts: [AccountVM], isLast: Bool) -> some View {
-        HStack(spacing: 8) {
-            columnHeaderIcon(kind)
-                .frame(width: 16, height: 16)
-            Text(columnTitle(kind))
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Ink.primary)
-                .lineLimit(1)
-
-            if store.showsBanked { BankedHeader(accounts: accounts) }
-            Spacer(minLength: isLast ? 8 : 0)
-
-            if isLast { headerControls }
-        }
-        .padding(.horizontal, 16)
-    }
-
-    @ViewBuilder
-    private func columnHeaderIcon(_ kind: UsageStore.PanelColumn) -> some View {
-        switch kind {
-        case .max, .team:
-            // Both are Claude, so both wear the Claude spark.
-            ClaudeSpark().fill(Ink.coral)
-        case .codex:
-            OpenAIMark().fill(Ink.primary)
-        }
-    }
-
-    private func columnTitle(_ kind: UsageStore.PanelColumn) -> String {
-        switch kind {
-        case .max: return "Claude Max"
-        case .team: return "Claude Team"
-        case .codex: return "Codex"
-        }
-    }
-
-    @ViewBuilder
-    private var headerControls: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            Text(updatedRelativeString(now: context.date))
-                .font(.system(size: 10))
-                .foregroundStyle(Ink.muted)
-                .lineLimit(1)
-        }
-
-        Button(action: { store.refreshNow() }) {
-            Image(systemName: "arrow.clockwise")
-                .font(.system(size: 11))
-                .foregroundStyle(Ink.secondary)
-        }
-        .buttonStyle(.plain)
-
-        .accessibilityLabel("Refresh usage")
-        Button(action: onQuit) {
-            Image(systemName: "xmark.circle.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(Ink.muted)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Quit NotchLimits")
-    }
-
-    private func updatedRelativeString(now: Date) -> String {
-        guard let last = store.lastUpdated else { return "" }
-        let seconds = max(0, Int(now.timeIntervalSince(last)))
-        if seconds < 60 { return "updated \(seconds)s ago" }
-        if seconds < 3600 { return "updated \(seconds / 60)m ago" }
-        return "updated \(seconds / 3600)h ago"
-    }
-
-    // MARK: - Account rows
-
-    /// Natural (unscrolled) height of the rows stack — fixed constants, so
-    /// the scroll decision is deterministic arithmetic, not measurement.
-    private var naturalListHeight: CGFloat {
-        let count = CGFloat(store.listRowCount)
-        return count * AccountRow.height(showsBanked: store.showsBanked) + max(0, count - 1)
-    }
-
-    /// Both columns scroll together, as the single list does.
-    @ViewBuilder
-    private var accountsList: some View {
-        if let cap = maxListHeight, naturalListHeight > cap {
-            if scrollsList {
-                ScrollView(.vertical) { listStack }
-                    .frame(height: cap)
-            } else {
-                listStack.frame(height: cap, alignment: .top).clipped()
-            }
-        } else {
-            listStack
-        }
-    }
-
-    @ViewBuilder
-    private var listStack: some View {
-        let columns = store.visibleColumns
-        if columns.count >= 2 {
-            HStack(alignment: .top, spacing: Self.columnGap) {
-                ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
-                    rowsStack(column.accounts)
-                        .frame(width: columnWidth(count: columns.count))
+    private func footer(now: Date, total: BankedTotal) -> some View {
+        let compact = store.columnCount == 1
+        let next = store.accounts.filter { $0.hasFreshUsage(at: now) }
+            .flatMap { row in
+                row.meters.compactMap { meter -> (AccountVM, String, Date)? in
+                    guard let date = meter.resetsAt, date > now else { return nil }
+                    return (row, meter.label, date)
+                }
+            }.min { $0.2 < $1.2 }
+        let signIns = store.accounts.filter { $0.requiresSignIn(at: now) }.count
+        let inventory = total.inventory
+        return HStack(spacing: 8) {
+            if let error = settings.errorText(store.fetchError) {
+                Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Ink.amber)
+            } else if !store.accounts.isEmpty {
+                let known = store.accounts.count - total.unknown
+                Image(systemName: total.unknown == 0 ? "checkmark.circle.fill" : "info.circle")
+                    .foregroundStyle(total.unknown == 0 ? Ink.mint : Ink.secondary)
+                Text("\(known)/\(store.accounts.count) \(store.accounts.count == 1 ? "balance" : "balances") confirmed")
+                if signIns > 0 {
+                    Text("·").foregroundStyle(Ink.muted)
+                    Text("\(signIns) sign-in\(signIns == 1 ? "" : "s") needed").foregroundStyle(Ink.amber)
+                }
+                if !compact && inventory.count > 0 {
+                    Text("·").foregroundStyle(Ink.muted)
+                    Text(inventory.breakdown).foregroundStyle(Ink.mint)
+                        .help(inventory.detail)
+                }
+                Spacer()
+                if !compact, let (row, label, date) = next {
+                    Text("Next refill · \(row.name(privateMode: settings.privateMode)) · \(label) in \(Countdown.string(until: date, now: now))")
+                        .truncationMode(.middle)
                 }
             }
-        } else {
-            // One or zero non-empty groups: the original single list, whose
-            // Max-only form is byte-identical to the pre-column look.
-            rowsStack(store.accounts)
         }
+        .font(.system(size: 10.5, weight: .medium))
+        .foregroundStyle(Ink.secondary)
+        .lineLimit(1)
+        .padding(.horizontal, 22)
+        .frame(height: Self.footerHeight)
     }
+}
 
-    private func rowsStack(_ accounts: [AccountVM]) -> some View {
+private struct DashboardGroup: View {
+    let kind: UsageStore.PanelColumn
+    let column: DashboardColumn
+    let single: Bool
+    @Binding var settings: DashboardPreferences
+    let switching: Int?
+    let switchTo: (Int) -> Void
+    let cap: CGFloat
+    let scrolls: Bool
+    @State private var selectedAccount: Int?
+    @State private var selectedReset: ResetEvent.ID?
+
+    private var total: BankedTotal { BankedTotal(accounts: column.accounts, now: column.now) }
+
+    var body: some View {
         VStack(spacing: 0) {
-            ForEach(Array(accounts.enumerated()), id: \.element.id) { index, account in
-                AccountRow(
-                    account: account,
-                    isSwitching: store.switchingAccount == account.id,
-                    showsBanked: store.showsBanked,
-                    onSwitch: { store.switchTo(accountNumber: account.id) }
-                )
-                if index < accounts.count - 1 {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.06))
-                        .frame(height: 1)
-                        .padding(.horizontal, 16)
-                }
+            heading
+            switch settings.mode {
+            case .capacity: capacity
+            case .resets: resets
             }
         }
-    }
-
-    // MARK: - Footer
-
-    /// Soonest resetsAt among ≥90% meters; else the soonest overall.
-    private func footerReset(now: Date) -> (label: String, accountName: String, resetsAt: Date)? {
-        let candidates = store.accounts.filter { !$0.isStale && !$0.needsRelogin }.flatMap { account in
-            account.meters.filter { ($0.resetsAt ?? .distantPast) > now }.map { (meter: $0, account: account) }
+        .padding(.horizontal, 12)
+        .onChange(of: settings.range) { _, _ in selectedReset = nil }
+        .onChange(of: settings.mode) { _, mode in
+            if mode == .capacity { selectedReset = nil }
         }
-        let critical = candidates.filter { $0.meter.pct >= 90 }
-        let pool = critical.isEmpty ? candidates : critical
-        guard let soonest = pool.min(by: { $0.meter.resetsAt! < $1.meter.resetsAt! }) else { return nil }
-        return (soonest.meter.label, soonest.account.displayName, soonest.meter.resetsAt!)
     }
 
-    private var footer: some View {
-        Group {
-            if let error = store.fetchError {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(Ink.color(for: .serious))
-                    Text(error)
-                        .font(.system(size: 10))
-                        .foregroundStyle(Ink.color(for: .serious))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 0)
-                }
+    private var balanceLabel: String {
+        if total.unknown > 0 && total.count == 0 { return single ? "–" : "Unknown" }
+        return single ? "\(total.count)\(total.unknown > 0 ? "+" : "")" : total.label
+    }
+
+    private var title: String {
+        switch kind {
+        case .codex: return "Codex"
+        case .team: return "Claude Team"
+        case .max: return column.accounts.allSatisfy { $0.planTier == "max" } ? "Claude Max" : "Claude"
+        }
+    }
+
+    private var heading: some View {
+        let status = total.expiringSoon > 0 ? Ink.amber : total.unknown > 0 && total.count == 0 ? Ink.secondary : Ink.mint
+        return HStack(spacing: 7) {
+            if kind == .codex {
+                OpenAIMark().fill(Ink.primary).frame(width: 16, height: 16)
             } else {
-                TimelineView(.everyMinute) { context in
-                    if let reset = footerReset(now: context.date) {
-                        Text("\(reset.label) refill in \(Countdown.string(until: reset.resetsAt, now: context.date)) · \(reset.accountName)")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Ink.muted)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                ClaudeSpark().fill(Ink.coral).frame(width: 16, height: 16)
+            }
+            Text(title)
+                .font(.system(size: 14, weight: .bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            Button {
+                selectedReset = nil
+                settings.range = .all
+                settings.mode = .resets
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "ticket.fill").font(.system(size: 9))
+                    Text(balanceLabel)
+                }
+                .font(.system(size: 10.5, weight: .semibold))
+                .padding(.horizontal, 7)
+                .frame(height: 20)
+                .foregroundStyle(status)
+                .background(Capsule().fill(status.opacity(0.11)))
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .accessibilityLabel("Show resets. \(total.count) confirmed. \(total.unknown) balances unavailable.")
+            .help(total.expiringSoon > 0 ? "\(total.expiringSoon) expiring within 24 hours. View all resets." :
+                  total.unknown == 0 ? "View all banked resets" : "Some balances are unavailable. View all confirmed resets.")
+            Spacer(minLength: 3)
+            if single {
+                DashboardChoices(settings: $settings)
+            } else {
+                Text("\(column.accounts.count) account\(column.accounts.count == 1 ? "" : "s")")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Ink.muted)
+            }
+        }
+        .padding(.horizontal, 3)
+        .frame(height: PanelContent.columnHeading)
+    }
+
+    private var capacity: some View {
+        let grid = CapacityGrid(column.accounts)
+        let rows = column.ordered(by: settings.order)
+        return VStack(spacing: 0) {
+            CapacitySummary(column: column, privateMode: settings.privateMode, selection: $selectedAccount) {
+                selectedReset = column.events(in: .all).first { $0.account.id == selectedAccount }?.id
+                settings.mode = .resets
+                settings.range = .all
+            }
+            grid.headings
+            bounded(height: CGFloat(rows.count) * AccountRow.height) {
+                ForEach(rows) { account in
+                    AccountRow(account: account, grid: grid, now: column.now,
+                               privateMode: settings.privateMode, selected: account.id == selectedAccount,
+                               switching: switching,
+                               select: { selectedAccount = account.id == selectedAccount ? nil : account.id },
+                               onSwitch: { switchTo(account.id) })
+                    .overlay(alignment: .top) { line }
+                }
+            }.id(settings.order)
+        }
+    }
+
+    private var resets: some View {
+        let all = column.events(in: .all)
+        let rows = column.events(in: settings.range)
+        let selected = rows.first { $0.id == selectedReset && $0.id != all.first?.id }
+        let focused = selected ?? all.first
+        return VStack(spacing: 0) {
+            ResetTimeline(event: focused, now: column.now, privateMode: settings.privateMode,
+                          followingSelection: selected != nil, clear: { selectedReset = nil }, total: total)
+            HStack {
+                Text(settings.range == .all ? "By expiration" :
+                     settings.range == .day ? "Expiring in 24 hours" : "Expiring in 7 days")
+                Spacer()
+                if total.count > 0 {
+                    Text("\(rows.reduce(0) { $0 + $1.grant.count }) of \(total.count)")
+                }
+            }
+            .padding(.horizontal, 9)
+            .frame(height: PanelContent.listHeading)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(Ink.secondary)
+            if rows.isEmpty {
+                HStack(spacing: 8) {
+                    Text(all.isEmpty ? "No deadlines to show" : "No known expiries in this window")
+                    if !all.isEmpty {
+                        Button("Show all") { settings.range = .all }
+                            .foregroundStyle(Ink.blue).buttonStyle(.plain)
                     }
                 }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Ink.secondary)
+                .frame(maxWidth: .infinity, minHeight: ResetRow.height)
+                .overlay(alignment: .top) { line }
+            } else {
+                bounded(height: CGFloat(rows.count) * ResetRow.height) {
+                    ForEach(rows) { event in
+                        ResetRow(event: event, now: column.now, privateMode: settings.privateMode,
+                                 selected: event.id == focused?.id) {
+                            selectedReset = focused?.id == event.id || all.first?.id == event.id ? nil : event.id
+                        }
+                        .overlay(alignment: .top) { line }
+                    }
+                }.id(settings.range)
             }
         }
-        .padding(.horizontal, 16)
-        .frame(height: Self.footerHeight)
+    }
+
+    private var line: some View {
+        Rectangle().fill(Ink.hairline).frame(height: 0.7).padding(.horizontal, 8).allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private func bounded<Rows: View>(height: CGFloat, @ViewBuilder rows: () -> Rows) -> some View {
+        if height > cap && scrolls {
+            ScrollView(.vertical) { VStack(spacing: 0, content: rows) }.frame(height: cap)
+        } else {
+            VStack(spacing: 0, content: rows).frame(height: min(height, cap), alignment: .top).clipped()
+        }
     }
 }

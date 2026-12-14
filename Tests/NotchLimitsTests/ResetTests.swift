@@ -37,7 +37,7 @@ private func account(_ inventory: String?, age: Int = 60, status: String = "ok",
      {"kind":"weekly","count":2,"expiresAt":"2027-03-10T07:59:00.000Z"}]
     """)
     let expiry = try #require(ResetsAtParser.parse("2027-03-09T07:59:00Z"))
-    row.resetReadingValidUntil = .distantFuture
+    row.readingValidUntil = .distantFuture
     #expect(row.resetSummary(now: expiry.addingTimeInterval(-1))?.count == 3)
     #expect(row.resetSummary(now: expiry)?.count == 2)
     #expect(row.resetSummary(now: expiry.addingTimeInterval(86_400))?.count == 0)

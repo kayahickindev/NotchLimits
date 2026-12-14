@@ -1,21 +1,36 @@
 import Foundation
 
-extension MeterVM {
-    var remaining: Double { 100 - pct }
-}
-
 extension AccountVM {
     var weekly: MeterVM? { meters.first { $0.label == "7d" } }
     var session: MeterVM? { meters.first { $0.label == "5h" } }
 
+    func requiresSignIn(at now: Date) -> Bool {
+        needsRelogin || (loginEndsAt ?? .distantFuture) <= now
+    }
+
     func hasFreshUsage(at now: Date) -> Bool {
-        !isStale && !needsRelogin && now < resetReadingValidUntil && (loginEndsAt ?? .distantFuture) > now
+        !isStale && !requiresSignIn(at: now) && now < readingValidUntil
+    }
+
+    /// Both the button and the store check the same command. A synthetic
+    /// Codex slot can never fall through to a Claude switch.
+    func switchCommand(at now: Date) -> [String]? {
+        guard canSwitch, !isActive, !requiresSignIn(at: now), id > 0 else { return nil }
+        if isCodex {
+            guard id > 100, switchArguments == ["codex", "switch", String(id - 100), "--json"] else { return nil }
+            return switchArguments
+        }
+        return ["switch", String(id), "--json"]
+    }
+
+    func eligible(at now: Date) -> Bool {
+        hasFreshUsage(at: now) && (isActive || switchCommand(at: now) != nil)
     }
 
     /// A full model-specific meter only blocks that model. A full shared
     /// session or weekly meter rules the account out for ordinary use.
     func hasRoom(at now: Date) -> Bool {
-        hasFreshUsage(at: now) && (isActive || canSwitch)
+        eligible(at: now)
             && (weekly?.remaining ?? 0) > 0 && (session?.remaining ?? 100) > 0
     }
 }
@@ -35,7 +50,7 @@ struct DashboardColumn {
 
     private func rank(_ row: AccountVM) -> Int {
         if !row.hasFreshUsage(at: now) { return 3 }
-        if !row.canSwitch && !row.isActive { return 2 }
+        if !row.eligible(at: now) { return 2 }
         return row.hasRoom(at: now) ? 0 : 1
     }
 
@@ -64,7 +79,7 @@ enum ResetRange: String, CaseIterable {
 
     func includes(_ expiry: Date?, now: Date) -> Bool {
         if self == .all { return true }
-        guard let expiry else { return false }
+        guard let expiry, expiry > now else { return false }
         return expiry.timeIntervalSince(now) <= (self == .day ? 1 : 7) * 86_400
     }
 }
@@ -72,14 +87,12 @@ enum ResetRange: String, CaseIterable {
 struct ResetEvent: Identifiable {
     struct ID: Hashable {
         let account: Int
-        let kind: BankedReset.Kind
-        let expiry: Date?
-        let paused: Bool
+        let grant: BankedReset.Key
     }
 
     let account: AccountVM
     let grant: BankedReset
-    var id: ID { ID(account: account.id, kind: grant.kind, expiry: grant.expiry, paused: grant.paused) }
+    var id: ID { ID(account: account.id, grant: grant.key) }
 }
 
 extension DashboardColumn {

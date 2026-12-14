@@ -24,7 +24,7 @@ struct NotchGeometry {
 
     /// Tallest open panel this screen can host: full screen height minus a
     /// 200pt bottom margin, never below the original 560 design height.
-    /// Content past this scrolls (see PanelContent.maxListHeight) — the
+    /// Content past this scrolls (see PanelContent.maxBodyHeight) — the
     /// account list is viewport-bounded, never truncated.
     var maxOpenPanelHeight: CGFloat {
         max(560, screen.frame.height - 200)

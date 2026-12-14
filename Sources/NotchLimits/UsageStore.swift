@@ -76,9 +76,6 @@ final class UsageStore: ObservableObject {
     /// (an empty single column) so the panel never collapses to nothing.
     var columnCount: Int { max(1, visibleColumns.count) }
 
-    /// Preserve the compact layout for older readers without reset data.
-    var showsBanked: Bool { accounts.contains { $0.bankedResets != nil } }
-
     /// Rows in the tallest column: the panel's height follows it.
     var listRowCount: Int {
         visibleColumns.map(\.accounts.count).max() ?? accounts.count
@@ -124,10 +121,10 @@ final class UsageStore: ObservableObject {
     }
 
     func switchTo(accountNumber: Int) {
-        guard switchingAccount == nil, activeNumber != accountNumber else { return }
+        guard switchingAccount == nil, activeNumber != accountNumber,
+              let account = accounts.first(where: { $0.id == accountNumber }),
+              let arguments = account.switchCommand(at: Date()) else { return }
         switchingAccount = accountNumber
-        let arguments = accounts.first { $0.id == accountNumber }?.switchArguments
-            ?? ["switch", String(accountNumber), "--json"]
         fetchQueue.async { [weak self] in
             let outcome: FetchOutcome
             if let error = UsageStore.runCSwapSwitch(arguments: arguments) {
@@ -145,8 +142,6 @@ final class UsageStore: ObservableObject {
     private func apply(_ outcome: FetchOutcome) {
         switch outcome {
         case .success(let output):
-            // Rows show the full email address, which is already unique, so
-            // no disambiguation is needed.
             accounts = (output.accounts ?? [])
                 .compactMap { AccountVM(wire: $0) }
                 .sorted { $0.id < $1.id }

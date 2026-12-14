@@ -2,37 +2,23 @@ import Foundation
 
 // View models — the shared interface the UI codes against.
 
-enum Severity: Equatable {
-    case normal, warning, serious, critical
-
-    /// <60 normal, <85 warning, <100 serious, else critical.
-    static func `for`(pct: Double) -> Severity {
-        if pct < 60 { return .normal }
-        if pct < 85 { return .warning }
-        if pct < 100 { return .serious }
-        return .critical
-    }
-}
-
 struct MeterVM: Identifiable {
     let id: String            // "\(accountNumber)-\(label)"
     let label: String         // "5h" | "7d" | "Fable"
     let pct: Double           // 0...100, clamped
     let resetsAt: Date?
-    var severity: Severity { .for(pct: pct) }
+    var remaining: Double { 100 - pct }
 }
 
 struct AccountVM: Identifiable {
     let id: Int               // cswap slot number
-    let displayName: String   // the full email address ?? alias
-    let email: String
+    let displayName: String   // email or alias, shown only when requested
     let isActive: Bool
     let needsRelogin: Bool    // usageStatus == "relogin_required"
     let isStale: Bool         // last-good or unverified reading
     let canSwitch: Bool       // false for display-only synthetic rows
     let meters: [MeterVM]     // always ordered 5h, 7d, then scoped by name
-    /// cswap arguments that make this row active; nil = `switch <id> --json`.
-    /// Codex rows from nl-usage send `codex switch <n> --json`.
+    /// Codex rows from nl-usage include the expected managed-login command.
     var switchArguments: [String]? = nil
     /// An OpenAI Codex row from nl-usage (slot 99, or 100 + n per login),
     /// drawn in the panel's Codex column.
@@ -45,10 +31,10 @@ struct AccountVM: Identifiable {
     /// reports it; past this date the row turns into "relogin needed".
     var loginEndsAt: Date? = nil
     /// Codex rows: the ChatGPT seat behind the login ("Standard", "Premium",
-    /// "Pro"), drawn as a tag beside the email. nil = no tag.
+    /// "Pro"), drawn as a tag beside the status. nil = no tag.
     var seatLabel: String? = nil
     var bankedResets: [BankedReset]? = nil
-    var resetReadingValidUntil: Date = .distantFuture
+    var readingValidUntil: Date = .distantFuture
 
     /// The sign-in ends within five days: the row says so instead of its
     /// reset line, so it gets renewed before it dies.
@@ -56,7 +42,6 @@ struct AccountVM: Identifiable {
         guard let loginEndsAt else { return false }
         return loginEndsAt.timeIntervalSince(now) < 5 * 86_400
     }
-
 }
 
 // Wire schema (cswap list --json, every leaf Optional per spec). Extra live
@@ -101,7 +86,7 @@ struct CSwapUsage: Decodable, Sendable {
         sevenDay = try box.decodeIfPresent(CSwapMeter.self, forKey: .sevenDay)
         scoped = try box.decodeIfPresent([CSwapMeter].self, forKey: .scoped)
         // Bad or missing optional metadata cannot blank a healthy quota panel.
-        bankedResets = try? box.decode([BankedReset].self, forKey: .bankedResets)
+        bankedResets = try? BankedReset.grouped(box.decode([BankedReset].self, forKey: .bankedResets))
     }
 }
 
@@ -140,8 +125,9 @@ enum Countdown {
         let days = totalMinutes / (60 * 24)
         let hours = (totalMinutes / 60) % 24
         let minutes = totalMinutes % 60
-        if days > 0 { return "\(days)d \(hours)h" }
-        if hours > 0 { return "\(hours)h \(minutes)m" }
+        if seconds > 0 && totalMinutes == 0 { return "<1m" }
+        if days > 0 { return hours == 0 ? "\(days)d" : "\(days)d \(hours)h" }
+        if hours > 0 { return minutes == 0 ? "\(hours)h" : "\(hours)h \(minutes)m" }
         return "\(minutes)m"
     }
 }
@@ -149,8 +135,9 @@ enum Countdown {
 // Wire → view-model: usage ?? lastGoodUsage → isStale; meters ordered 5h,
 // 7d, then scoped (sorted by name).
 extension MeterVM {
-    init(accountNumber: Int, label: String, wire: CSwapMeter) {
-        let clampedPct = min(max(wire.pct ?? 0, 0), 100)
+    init?(accountNumber: Int, label: String, wire: CSwapMeter?) {
+        guard let wire, let pct = wire.pct, pct.isFinite else { return nil }
+        let clampedPct = min(max(pct, 0), 100)
         self.init(
             id: "\(accountNumber)-\(label)",
             label: label,
@@ -167,45 +154,38 @@ extension AccountVM {
         guard let number = wire.number else { return nil }
         let email = wire.email ?? ""
 
-        // Every row is named by the email on the login; the alias is only a
-        // fallback for a row without one.
         let displayName = email.isEmpty ? (wire.alias ?? "") : email
 
         let effectiveUsage = wire.usage ?? wire.lastGoodUsage
 
-        var meters: [MeterVM] = []
-        if let fiveHour = effectiveUsage?.fiveHour, fiveHour.pct != nil {
-            meters.append(MeterVM(accountNumber: number, label: "5h", wire: fiveHour))
-        }
-        if let sevenDay = effectiveUsage?.sevenDay, sevenDay.pct != nil {
-            meters.append(MeterVM(accountNumber: number, label: "7d", wire: sevenDay))
-        }
-        if let scoped = effectiveUsage?.scoped {
-            for meter in scoped.filter({ $0.pct != nil }).sorted(by: { ($0.name ?? "") < ($1.name ?? "") }) {
-                meters.append(MeterVM(accountNumber: number, label: meter.name ?? "?", wire: meter))
-            }
-        }
+        let shared = [
+            MeterVM(accountNumber: number, label: "5h", wire: effectiveUsage?.fiveHour),
+            MeterVM(accountNumber: number, label: "7d", wire: effectiveUsage?.sevenDay)
+        ].compactMap { $0 }
+        let scoped = (effectiveUsage?.scoped ?? []).compactMap {
+            MeterVM(accountNumber: number, label: $0.name ?? "?", wire: $0)
+        }.sorted { $0.label < $1.label }
 
         let age = max(0, wire.usageAgeSeconds ?? 0)
         // Prefer the older estimate when a cached timestamp and age disagree.
         let measured = min(ResetsAtParser.parse(wire.usageFetchedAt) ?? now, now.addingTimeInterval(-age))
         let verified = wire.usageStatus == nil || wire.usageStatus == "ok"
+        let codex = number >= 99 || wire.organizationName == "OpenAI Codex"
         self.init(
             id: number,
             displayName: displayName,
-            email: email,
             isActive: wire.active ?? false,
             needsRelogin: wire.usageStatus == "relogin_required",
             isStale: wire.usage == nil || !verified,
-            canSwitch: wire.switchable ?? (email != "codex@openai.com"),
-            meters: meters,
+            canSwitch: wire.switchable ?? (!codex && email != "codex@openai.com"),
+            meters: shared + scoped,
             switchArguments: wire.switchArgs,
-            isCodex: number >= 99 || wire.organizationName == "OpenAI Codex",
+            isCodex: codex,
             planTier: wire.planTier,
             loginEndsAt: ResetsAtParser.parse(wire.loginEndsAt),
             seatLabel: wire.seatLabel,
             bankedResets: verified && age < 1800 ? wire.usage?.bankedResets : nil,
-            resetReadingValidUntil: measured.addingTimeInterval(1800)
+            readingValidUntil: measured.addingTimeInterval(1800)
         )
     }
 }

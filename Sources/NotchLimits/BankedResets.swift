@@ -18,9 +18,36 @@ struct BankedReset: Decodable, Sendable {
     }
 
     let kind: Kind
-    let count: Int
+    private(set) var count: Int
     let expiry: Date?
     let paused: Bool
+
+    struct Key: Hashable {
+        let kind: Kind
+        let expiry: Date?
+        let paused: Bool
+    }
+    var key: Key { Key(kind: kind, expiry: expiry, paused: paused) }
+
+    func expiringSoon(at now: Date) -> Bool {
+        !paused && ResetRange.day.includes(expiry, now: now)
+    }
+
+    /// Normalise individual provider grants once, in source order. Quantity
+    /// changes then update a row without changing its selection identity.
+    static func grouped(_ grants: [Self]) -> [Self] {
+        var positions: [Key: Int] = [:]
+        var result: [Self] = []
+        for grant in grants {
+            if let index = positions[grant.key] {
+                result[index].count += grant.count
+            } else {
+                positions[grant.key] = result.count
+                result.append(grant)
+            }
+        }
+        return result
+    }
 
     private enum CodingKeys: CodingKey { case kind, count, expiresAt, paused }
 
@@ -84,21 +111,33 @@ extension AccountVM {
     /// A stale window can still be drawn, but an old reset may have been
     /// spent elsewhere. Never roll an unconfirmed balance into a total.
     func resetSummary(now: Date) -> ResetSummary? {
-        guard let bankedResets, !isStale, !needsRelogin,
-              now < resetReadingValidUntil else { return nil }
+        guard let bankedResets, hasFreshUsage(at: now) else { return nil }
         return ResetSummary(grants: bankedResets.filter { ($0.expiry ?? .distantFuture) > now })
     }
 }
 
 struct BankedTotal {
-    let count: Int
+    let inventory: ResetSummary
     let unknown: Int
+    let expiringSoon: Int
+    var count: Int { inventory.count }
 
     init(accounts: [AccountVM], now: Date) {
         let summaries = accounts.compactMap { $0.resetSummary(now: now) }
-        count = summaries.reduce(0) { $0 + $1.count }
+        let grants = summaries.flatMap(\.grants)
+        inventory = ResetSummary(grants: grants)
         unknown = accounts.count - summaries.count
+        expiringSoon = grants.filter { $0.expiringSoon(at: now) }.reduce(0) { $0 + $1.count }
     }
 
     var label: String { "\(count)\(unknown > 0 ? "+" : "") banked" }
+}
+
+extension ResetSummary {
+    var compact: String {
+        guard count > 0 else { return "0" }
+        guard let singleKind else { return "\(count) mixed" }
+        if singleKind == .unknown { return "\(count) banked" }
+        return breakdown
+    }
 }

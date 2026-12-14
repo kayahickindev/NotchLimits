@@ -18,8 +18,9 @@ private func login(_ slot: Int, used: Int, extra: String = "", flags: String = "
         login(101, used: 1, flags: #","switchable":false,"seatLabel":"Pro""#),
         login(102, used: 2, flags: #","usageStatus":"relogin_required""#),
         login(103, used: 20, flags: #","active":true,"switchable":false"#),
-        login(104, used: 8, extra: #","fiveHour":{"pct":100}"#),
-        login(105, used: 30)
+        login(104, used: 8, extra: #","fiveHour":{"pct":100}"#,
+              flags: #","switchable":true,"switchArgs":["codex","switch","4","--json"]"#),
+        login(105, used: 30, flags: #","switchable":true,"switchArgs":["codex","switch","5","--json"]"#)
     ]
     let column = DashboardColumn(accounts: rows, now: clock)
     #expect(column.leader?.id == 103)
@@ -104,4 +105,82 @@ private func login(_ slot: Int, used: Int, extra: String = "", flags: String = "
     choice.save(to: defaults)
     choice.range = .all
     #expect(DashboardPreferences.load(from: defaults) == choice)
+}
+
+@Test func exactHoursAndImminentDeadlinesUseUnambiguousUnits() {
+    #expect(Countdown.string(until: clock.addingTimeInterval(30), now: clock) == "<1m")
+    #expect(Countdown.string(until: clock.addingTimeInterval(7200), now: clock) == "2h")
+    #expect(Countdown.string(until: clock.addingTimeInterval(3 * 86400), now: clock) == "3d")
+    #expect(Countdown.string(until: clock.addingTimeInterval(3720), now: clock) == "1h 2m")
+}
+
+@Test func expiredSignInStopsContributingWhileThePanelStaysOpen() throws {
+    let row = try login(7, used: 27, extra: #","bankedResets":[{"kind":"weekly","count":2}]"#,
+                        flags: #","loginEndsAt":"2027-01-15T08:01:00Z""#)
+    #expect(row.resetSummary(now: clock)?.count == 2)
+    let end = clock.addingTimeInterval(60)
+    #expect(row.resetSummary(now: end) == nil)
+    #expect(DashboardColumn(accounts: [row], now: end).leader == nil)
+    #expect(BankedTotal(accounts: [row], now: end).unknown == 1)
+}
+
+@Test func switchActionOnlyTargetsTheNamedMovableSlot() throws {
+    let active = try login(1, used: 28, flags: #","active":true"#)
+    let claude = try login(2, used: 65)
+    let expired = try login(3, used: 12, flags: #","loginEndsAt":"2027-01-15T08:01:00Z""#)
+    let pinned = try login(101, used: 1, flags: #","switchable":false,"switchArgs":["codex","switch","1","--json"]"#)
+    let codex = try login(103, used: 20, flags: #","switchable":true,"switchArgs":["codex","switch","3","--json"]"#)
+    let mismatched = try login(104, used: 10, flags: #","switchable":true,"switchArgs":["codex","switch","1","--json"]"#)
+    #expect(claude.switchCommand(at: clock) == ["switch", "2", "--json"])
+    #expect(codex.switchCommand(at: clock) == ["codex", "switch", "3", "--json"])
+    #expect(expired.switchCommand(at: clock.addingTimeInterval(60)) == nil)
+    for row in [active, pinned, mismatched] {
+        #expect(row.switchCommand(at: clock) == nil)
+    }
+}
+
+@Test func identicalGrantsShareOneSelectableDeadlineAndKeepPausedGrantsSeparate() throws {
+    let row = try login(2, used: 80, extra: #"""
+        ,"bankedResets":[
+          {"kind":"session","count":2,"expiresAt":"2027-01-15T09:00:00Z"},
+          {"kind":"session","count":1,"expiresAt":"2027-01-15T09:00:00Z"},
+          {"kind":"session","count":1,"expiresAt":"2027-01-15T09:00:00Z","paused":true}]
+        """#)
+    let events = DashboardColumn(accounts: [row], now: clock).events(in: .all)
+    #expect(events.map(\.grant.count) == [3, 1])
+    #expect(Set(events.map(\.id)).count == events.count)
+    #expect(row.resetSummary(now: clock)?.compact == "4 × 5h")
+    #expect(row.resetSummary(now: clock)?.paused == 1)
+}
+
+@Test func nearTermWarningCountsOnlyConfirmedUnpausedGrantsWithin24Hours() throws {
+    let row = try login(2, used: 85, extra: #"""
+        ,"bankedResets":[
+          {"kind":"weekly","count":2,"expiresAt":"2027-01-16T08:00:00Z"},
+          {"kind":"weekly","count":1,"expiresAt":"2027-01-16T08:00:01Z"},
+          {"kind":"full","count":1,"expiresAt":"2027-01-15T08:00:00Z"},
+          {"kind":"fable","count":2,"expiresAt":"2027-01-15T11:00:00Z","paused":true},
+          {"kind":"full","count":1}]
+        """#)
+    let stale = try login(3, used: 74, extra: #","bankedResets":[{"kind":"weekly","count":1,"expiresAt":"2027-01-16T07:00:00Z"}]"#,
+                          flags: #","usageAgeSeconds":1800"#)
+    let total = BankedTotal(accounts: [row, stale], now: clock)
+    #expect(total.count == 6)
+    #expect(total.expiringSoon == 2)
+    #expect(total.unknown == 1)
+}
+
+@Test func capacityGridUsesConsistentDirectionAndKeepsEveryWindowInTheDetail() throws {
+    let row = try login(1, used: 91, extra: #"""
+        ,"fiveHour":{"pct":0.4,"resetsAt":"2027-01-15T10:00:00Z"},
+        "scoped":[
+          {"name":"Fable","pct":99.8,"resetsAt":"2027-01-16T08:00:00Z"},
+          {"name":"Opus","pct":100},{"name":"Other","pct":0},{"name":"Unknown"}]
+        """#)
+    #expect(row.meters.map(\.remainingLabel) == [">99%", "9%", "<1%", "0%", "100%"])
+    #expect(CapacityGrid([row]).labels == ["7d", "5h", "Fable"])
+    #expect(row.refillLine(now: clock) == "5h in 2h · 7d + Fable in 1d")
+    #expect(row.capacityDescription(at: clock).contains("Opus · 0% left"))
+    #expect(row.capacityDescription(at: clock).contains("Other · 100% left"))
+    #expect(!row.capacityDescription(at: clock).contains("@"))
 }
