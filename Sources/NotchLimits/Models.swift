@@ -28,7 +28,7 @@ struct AccountVM: Identifiable {
     let email: String
     let isActive: Bool
     let needsRelogin: Bool    // usageStatus == "relogin_required"
-    let isStale: Bool         // usage was null → values from lastGoodUsage
+    let isStale: Bool         // last-good or unverified reading
     let canSwitch: Bool       // false for display-only synthetic rows
     let meters: [MeterVM]     // always ordered 5h, 7d, then scoped by name
     /// cswap arguments that make this row active; nil = `switch <id> --json`.
@@ -174,14 +174,14 @@ extension AccountVM {
         let effectiveUsage = wire.usage ?? wire.lastGoodUsage
 
         var meters: [MeterVM] = []
-        if let fiveHour = effectiveUsage?.fiveHour {
+        if let fiveHour = effectiveUsage?.fiveHour, fiveHour.pct != nil {
             meters.append(MeterVM(accountNumber: number, label: "5h", wire: fiveHour))
         }
-        if let sevenDay = effectiveUsage?.sevenDay {
+        if let sevenDay = effectiveUsage?.sevenDay, sevenDay.pct != nil {
             meters.append(MeterVM(accountNumber: number, label: "7d", wire: sevenDay))
         }
         if let scoped = effectiveUsage?.scoped {
-            for meter in scoped.sorted(by: { ($0.name ?? "") < ($1.name ?? "") }) {
+            for meter in scoped.filter({ $0.pct != nil }).sorted(by: { ($0.name ?? "") < ($1.name ?? "") }) {
                 meters.append(MeterVM(accountNumber: number, label: meter.name ?? "?", wire: meter))
             }
         }
@@ -196,7 +196,7 @@ extension AccountVM {
             email: email,
             isActive: wire.active ?? false,
             needsRelogin: wire.usageStatus == "relogin_required",
-            isStale: wire.usage == nil,
+            isStale: wire.usage == nil || !verified,
             canSwitch: wire.switchable ?? (email != "codex@openai.com"),
             meters: meters,
             switchArguments: wire.switchArgs,
