@@ -45,8 +45,21 @@ final class UsageStore: ObservableObject {
     var maxAccounts: [AccountVM] { accounts.filter { !$0.isCodex && $0.planTier != "team" } }
     /// Claude Team column: non-Codex accounts tagged "team".
     var teamAccounts: [AccountVM] { accounts.filter { !$0.isCodex && $0.planTier == "team" } }
-    /// Codex column: grouped by slot/org, unchanged from the two-column build.
-    var codexAccounts: [AccountVM] { accounts.filter(\.isCodex) }
+    /// Codex logins by seat, biggest allowance first: Pro, then Premium, then
+    /// Standard, then anything else; ties keep cswap's order.
+    var codexAccounts: [AccountVM] {
+        func rank(_ seat: String?) -> Int {
+            switch seat {
+            case "Pro": return 0
+            case "Premium": return 1
+            case "Standard": return 2
+            default: return 3
+            }
+        }
+        return accounts.filter(\.isCodex).enumerated()
+            .sorted { (rank($0.element.seatLabel), $0.offset) < (rank($1.element.seatLabel), $1.offset) }
+            .map(\.element)
+    }
 
     /// The columns that actually have rows, in order Max, Team, Codex. An
     /// empty group is dropped entirely — its header never renders. One or
@@ -62,6 +75,9 @@ final class UsageStore: ObservableObject {
     /// 1, 2, or 3 — drives the open width. Zero accounts still reads as one
     /// (an empty single column) so the panel never collapses to nothing.
     var columnCount: Int { max(1, visibleColumns.count) }
+
+    /// Preserve the compact layout for older readers without reset data.
+    var showsBanked: Bool { accounts.contains { $0.bankedResets != nil } }
 
     /// Rows in the tallest column: the panel's height follows it.
     var listRowCount: Int {
@@ -132,7 +148,7 @@ final class UsageStore: ObservableObject {
             // Rows show the full email address, which is already unique, so
             // no disambiguation is needed.
             accounts = (output.accounts ?? [])
-                .compactMap(AccountVM.init(wire:))
+                .compactMap { AccountVM(wire: $0) }
                 .sorted { $0.id < $1.id }
             activeNumber = output.activeAccountNumber
             fetchError = nil

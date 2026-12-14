@@ -1,0 +1,29 @@
+name: NotchLimits
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test the usage bridge with offline accounts
+        run: python3 -B -m unittest discover -s Tests -p 'test_*.py'
+      - name: Test the Swift models
+        run: swift test
+      - name: Build and verify the app and embedded reader
+        run: |
+          Scripts/bundle.sh
+          codesign --verify --strict build/NotchLimits.app
+          test -x build/NotchLimits.app/Contents/Resources/nl-usage
+          cmp Scripts/nl-usage build/NotchLimits.app/Contents/Resources/nl-usage

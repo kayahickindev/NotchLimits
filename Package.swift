@@ -10,6 +10,7 @@ let package = Package(
         .executableTarget(
             name: "NotchLimits",
             path: "Sources/NotchLimits"
-        )
+        ),
+        .testTarget(name: "NotchLimitsTests", dependencies: ["NotchLimits"])
     ]
 )
