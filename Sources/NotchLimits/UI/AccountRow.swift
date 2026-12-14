@@ -8,8 +8,6 @@ import SwiftUI
 struct AccountRow: View {
     let account: AccountVM
     let isSwitching: Bool
-    /// Shown in place of `displayName` (the Codex column drops "codex ").
-    var name: String? = nil
     let onSwitch: () -> Void
     static let height: CGFloat = 64
 
@@ -41,14 +39,17 @@ struct AccountRow: View {
         HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    ClaudeSpark()
-                        .fill(sparkColor)
+                    brandMark
                         .frame(width: 13, height: 13)
                         .shadow(color: Ink.coral.opacity(sparkGlow), radius: 5)
-                    Text(name ?? account.displayName)
+                    Text(account.displayName)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Ink.primary)
                         .lineLimit(1)
+                        .truncationMode(.middle)
+                    if let seat = account.seatLabel {
+                        SeatTag(label: seat)
+                    }
                 }
                 HStack(spacing: 6) {
                     ForEach(account.meters) { MeterBar(meter: $0) }
@@ -63,6 +64,17 @@ struct AccountRow: View {
         .padding(.horizontal, 10)
         .frame(height: Self.height)
         .background(account.isActive ? RoundedRectangle(cornerRadius: 12).fill(Ink.coral.opacity(0.08)) : nil)
+    }
+
+    /// Claude rows wear the Claude spark; Codex rows the OpenAI mark. Both
+    /// light up (coral) only on the active login.
+    @ViewBuilder
+    private var brandMark: some View {
+        if account.isCodex {
+            OpenAIMark().fill(sparkColor)
+        } else {
+            ClaudeSpark().fill(sparkColor)
+        }
     }
 
     private var sparkGlow: Double {
@@ -164,5 +176,31 @@ struct AccountRow: View {
                 ? "Active account"
                 : "Switch to \(account.displayName)"
         )
+    }
+}
+
+/// The ChatGPT seat behind a Codex login. Premium and Pro carry color so the
+/// bigger allowances stand out; Standard stays neutral.
+struct SeatTag: View {
+    let label: String
+
+    private var tint: Color {
+        switch label {
+        case "Premium": return Color(red: 0x10 / 255.0, green: 0xA3 / 255.0, blue: 0x7F / 255.0)
+        case "Pro": return Color(red: 0xA7 / 255.0, green: 0x8B / 255.0, blue: 0xFA / 255.0)
+        default: return Color.white.opacity(0.55)
+        }
+    }
+
+    var body: some View {
+        Text(label)
+            .font(.system(size: 8, weight: .bold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 5)
+            .frame(height: 13)
+            .background(Capsule().fill(tint.opacity(0.16)))
+            .overlay(Capsule().stroke(tint.opacity(0.35), lineWidth: 0.5))
+            .fixedSize()
+            .accessibilityLabel("\(label) seat")
     }
 }

@@ -130,8 +130,7 @@ struct PanelContent: View {
             // Both are Claude, so both wear the Claude spark.
             ClaudeSpark().fill(Ink.coral)
         case .codex:
-            // A hand-drawn OpenAI-style knot, not an SF Symbol or an asset.
-            OpenAIMark().stroke(Ink.secondary, style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+            OpenAIMark().fill(Ink.primary)
         }
     }
 
@@ -205,24 +204,23 @@ struct PanelContent: View {
         if columns.count >= 2 {
             HStack(alignment: .top, spacing: Self.columnGap) {
                 ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
-                    rowsStack(column.accounts, codexNames: column.kind == .codex)
+                    rowsStack(column.accounts)
                         .frame(width: columnWidth(count: columns.count))
                 }
             }
         } else {
             // One or zero non-empty groups: the original single list, whose
             // Max-only form is byte-identical to the pre-column look.
-            rowsStack(store.accounts, codexNames: columns.first?.kind == .codex)
+            rowsStack(store.accounts)
         }
     }
 
-    private func rowsStack(_ accounts: [AccountVM], codexNames: Bool = false) -> some View {
+    private func rowsStack(_ accounts: [AccountVM]) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(accounts.enumerated()), id: \.element.id) { index, account in
                 AccountRow(
                     account: account,
                     isSwitching: store.switchingAccount == account.id,
-                    name: codexNames ? account.codexColumnName : nil,
                     onSwitch: { store.switchTo(accountNumber: account.id) }
                 )
                 if index < accounts.count - 1 {
