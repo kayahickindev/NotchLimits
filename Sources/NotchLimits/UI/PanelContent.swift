@@ -78,11 +78,12 @@ struct PanelContent: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            ClaudeSpark().fill(Ink.coral).frame(width: 16, height: 16)
-            Text("Claude Limits")
+            columnHeaderIcon(store.visibleColumns.first?.kind ?? .max).frame(width: 16, height: 16)
+            Text(store.visibleColumns.first?.kind == .codex ? "Codex" : "Claude Limits")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Ink.primary)
 
+            if store.showsBanked { BankedHeader(accounts: store.accounts) }
             Spacer(minLength: 8)
 
             headerControls
@@ -99,7 +100,7 @@ struct PanelContent: View {
         let columns = store.visibleColumns
         return HStack(spacing: Self.columnGap) {
             ForEach(Array(columns.enumerated()), id: \.offset) { index, column in
-                columnHeader(kind: column.kind, isLast: index == columns.count - 1)
+                columnHeader(kind: column.kind, accounts: column.accounts, isLast: index == columns.count - 1)
                     .frame(width: columnWidth(count: columns.count))
             }
         }
@@ -107,7 +108,7 @@ struct PanelContent: View {
     }
 
     @ViewBuilder
-    private func columnHeader(kind: UsageStore.PanelColumn, isLast: Bool) -> some View {
+    private func columnHeader(kind: UsageStore.PanelColumn, accounts: [AccountVM], isLast: Bool) -> some View {
         HStack(spacing: 8) {
             columnHeaderIcon(kind)
                 .frame(width: 16, height: 16)
@@ -116,6 +117,7 @@ struct PanelContent: View {
                 .foregroundStyle(Ink.primary)
                 .lineLimit(1)
 
+            if store.showsBanked { BankedHeader(accounts: accounts) }
             Spacer(minLength: isLast ? 8 : 0)
 
             if isLast { headerControls }
@@ -158,12 +160,14 @@ struct PanelContent: View {
         }
         .buttonStyle(.plain)
 
+        .accessibilityLabel("Refresh usage")
         Button(action: onQuit) {
             Image(systemName: "xmark.circle.fill")
                 .font(.system(size: 11))
                 .foregroundStyle(Ink.muted)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Quit NotchLimits")
     }
 
     private func updatedRelativeString(now: Date) -> String {
@@ -180,7 +184,7 @@ struct PanelContent: View {
     /// the scroll decision is deterministic arithmetic, not measurement.
     private var naturalListHeight: CGFloat {
         let count = CGFloat(store.listRowCount)
-        return count * AccountRow.height + max(0, count - 1)  // rows + 1pt separators
+        return count * AccountRow.height(showsBanked: store.showsBanked) + max(0, count - 1)
     }
 
     /// Both columns scroll together, as the single list does.
@@ -221,6 +225,7 @@ struct PanelContent: View {
                 AccountRow(
                     account: account,
                     isSwitching: store.switchingAccount == account.id,
+                    showsBanked: store.showsBanked,
                     onSwitch: { store.switchTo(accountNumber: account.id) }
                 )
                 if index < accounts.count - 1 {
@@ -236,9 +241,9 @@ struct PanelContent: View {
     // MARK: - Footer
 
     /// Soonest resetsAt among ≥90% meters; else the soonest overall.
-    private var footerReset: (label: String, accountName: String, resetsAt: Date)? {
-        let candidates = store.accounts.flatMap { account in
-            account.meters.filter { $0.resetsAt != nil }.map { (meter: $0, account: account) }
+    private func footerReset(now: Date) -> (label: String, accountName: String, resetsAt: Date)? {
+        let candidates = store.accounts.filter { !$0.isStale && !$0.needsRelogin }.flatMap { account in
+            account.meters.filter { ($0.resetsAt ?? .distantPast) > now }.map { (meter: $0, account: account) }
         }
         let critical = candidates.filter { $0.meter.pct >= 90 }
         let pool = critical.isEmpty ? candidates : critical
@@ -260,19 +265,17 @@ struct PanelContent: View {
                         .truncationMode(.tail)
                     Spacer(minLength: 0)
                 }
-            } else if let reset = footerReset {
+            } else {
                 TimelineView(.everyMinute) { context in
-                    HStack(spacing: 0) {
-                        Text("next reset \(reset.label) · \(reset.accountName) · \(Countdown.string(until: reset.resetsAt, now: context.date))")
+                    if let reset = footerReset(now: context.date) {
+                        Text("\(reset.label) refill in \(Countdown.string(until: reset.resetsAt, now: context.date)) · \(reset.accountName)")
                             .font(.system(size: 10))
                             .foregroundStyle(Ink.muted)
                             .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 0)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-            } else {
-                Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, 16)

@@ -173,7 +173,6 @@ struct MorphShell: View {
     @State private var contentBlur: CGFloat = 6
 
     private static let minOpenHeight: CGFloat = 320
-    private static let rowHeight: CGFloat = 64
 
     /// Mirrors HoverEngine's internal dwell build/decay durations. The two
     /// clocks are deliberately independent — the engine decides WHEN to
@@ -212,7 +211,9 @@ struct MorphShell: View {
     /// by that inset too, so the guaranteed ≥320pt content region still
     /// holds below the inset rather than being eaten by it.
     private var openHeightEstimate: CGFloat {
-        let content = notchHeight + PanelContent.chromeHeight + CGFloat(store.listRowCount) * Self.rowHeight
+        let count = CGFloat(store.listRowCount)
+        let content = notchHeight + PanelContent.chromeHeight
+            + count * AccountRow.height(showsBanked: store.showsBanked) + max(0, count - 1)
         return min(max(content, Self.minOpenHeight + notchHeight), maxOpenHeight + notchHeight)
     }
 

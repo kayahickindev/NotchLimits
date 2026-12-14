@@ -1,20 +1,29 @@
 # NotchLimits
 
-This fork of [NotchLimits](https://github.com/hperwin/NotchLimits) adds account grouping and Codex switching. Hover under the MacBook notch to see Claude and optional Codex limits. Each account shows its highest usage percentage, bars for 5h, 7d and scoped limits, and live reset times. The odometer counts Claude Code and Codex tokens on this Mac. Move away to close the panel.
+This fork of [NotchLimits](https://github.com/hperwin/NotchLimits) adds account grouping, banked resets and Codex switching. Hover under the MacBook notch to see Claude and optional Codex limits. Each account shows its highest usage percentage, bars for 5h, 7d and scoped limits, and live reset times. The odometer counts Claude Code and Codex tokens on this Mac. Move away to close the panel.
 
 - **Zero permissions.** No Accessibility, no Screen Recording, no input monitoring. The hover detection is just polled `NSEvent.mouseLocation`.
 - **Zero dependencies** in the app itself. Pure SwiftUI + AppKit, no packages, about 3,000 lines of Swift.
 - **Interruptible everywhere.** The peek eases toward its build or melt target on timing matched to your dwell (about 0.55s in, faster back out) and retargets the moment you cross the hover boundary; the pop and close are real springs. Idle cost is a 20Hz point-in-rect check with nothing rendered.
 
+## Banked resets
+
+The mint ticket shows how many one-time resets each signed-in account holds and what they cover. Hover over the ticket for a breakdown with local expiration dates and any paused grants. The ordinary countdowns beside the meters still show when usage refills automatically.
+
+- Each column totals confirmed resets. A plus sign means one or more balances are unavailable. Zero means the provider reported no remaining resets.
+- Expired grants drop out while the panel is open. A failed sign-in, a stale fallback or a reading older than 30 minutes cannot contribute to the total.
+- [Claude](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset) may report session, weekly, full or Fable resets. [Codex](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex) can return just a count before it supplies details. A full reset counts once even if it restores multiple windows.
+- This is a read-only display. The app never buys or spends a reset. Older versions of the reader still show the usual usage bars.
+
 ## Where the data comes from
 
-NotchLimits polls [claude-swap](https://github.com/realiti4/claude-swap) (`cswap list --json`) every 60 seconds. **Switch** runs `cswap switch <slot> --json` for Claude, then refreshes. The CLI handles authentication.
+NotchLimits polls [this cswap fork](https://github.com/kayahickindev/cswap) (`cswap list --json`) every 60 seconds. **Switch** runs `cswap switch <slot> --json` for Claude, then refreshes. The CLI handles authentication.
 
 If a scheduled `cswap` job appends to `~/Library/Logs/cswap-auto.log`, the panel also refreshes seconds after each run.
 
 ```bash
 # 1. the data source
-uv tool install claude-swap        # or: pipx install claude-swap
+uv tool install --force "claude-swap[menubar] @ git+https://github.com/kayahickindev/cswap"
 cswap add                          # log in your account(s), see the claude-swap docs
 
 # 2. this app
@@ -25,18 +34,18 @@ Scripts/install.sh                 # builds, ad-hoc signs, installs to /Applicat
 
 Add `--launch-agent` to start at login. If the panel has no rows, check `~/.local/bin/cswap list --json`.
 
-### Optional: a Codex row
+### Optional Codex accounts
 
-From the repo root, link [the shim](Scripts/nl-usage) (requires `/opt/homebrew/bin/python3`). NotchLimits prefers it over `cswap`.
+Link the [included reader](Scripts/nl-usage) after installing the app. It requires /opt/homebrew/bin/python3. Relaunch NotchLimits once to pick up the link. If you upgraded an existing cswap auto service, restart that service to refresh its cache with reset data.
 
 ```bash
-ln -s "$PWD/Scripts/nl-usage" ~/.local/bin/nl-usage
+ln -s /Applications/NotchLimits.app/Contents/Resources/nl-usage ~/.local/bin/nl-usage
 ```
 
 The shim reads Claude plan types from cswap backups. The panel shows populated groups in order (Claude Max, Claude Team, Codex) or a single list for one group. Unknown Claude plans appear under Max.
 
-- **Managed logins** use cached `cswap codex list --json --cached` readings. **Switch** runs `cswap codex switch` for eligible logins. Pinned logins are read-only.
-- **Otherwise**, `codex app-server` reads the current login (slot 99). If that fails, the shim marks a snapshot up to 30 minutes old as stale. With no usable snapshot it omits the row.
+- **Managed logins** added with `cswap codex add` use cached `cswap codex list --json --cached` readings. If the cache is cold or all readings are over ten minutes old, the reader requests a refresh. **Switch** runs `cswap codex switch` for eligible logins. Pinned logins are read-only.
+- **Single login** setups use `cswap codex status --json` to read the current login (slot 99). If that fails, the shim marks a snapshot up to 30 minutes old as stale. With no usable snapshot it omits the row.
 
 The shim passes through non-JSON `cswap` output and its exit code.
 
@@ -62,7 +71,7 @@ For development, `NOTCHLIMITS_STATE_DIR` isolates the ledger. `NOTCHLIMITS_USAGE
 - macOS 26 (Tahoe) on Apple silicon. The panel uses the native `glassEffect` liquid glass. (An `.ultraThinMaterial` stand-in exists in the code, but only the headless `--snapshot` renderer uses it, because offscreen rendering cannot sample `glassEffect`.)
 - Without a notch or with the lid closed, hover at the top center of the menu bar display. The target follows display changes.
 - Xcode (the build uses `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build`).
-- [claude-swap](https://github.com/realiti4/claude-swap) 0.24+ (`cswap list --json`, schemaVersion 1).
+- [this cswap fork](https://github.com/kayahickindev/cswap) for banked resets and Codex support. A compatible `cswap list --json` reader with schemaVersion 1 also works for basic Claude usage.
 
 ## Try it without hovering
 

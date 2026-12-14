@@ -1,10 +1,10 @@
 #!/opt/homebrew/bin/python3
 """nl-usage: NotchLimits data source shim.
 
-Runs `cswap list --json` (Claude accounts) and, in parallel, reads Codex
-rate limits over `codex app-server` JSON-RPC (account/rateLimits/read),
-then prints one merged cswap-schema JSON document with Codex appended as
-account slot 99. NotchLimits points at this script instead of cswap.
+Reads Claude and Codex in parallel, preserving per-login banked resets.
+Managed Codex logins use cswap's cache. A single unmanaged login uses
+`cswap codex status` (or the legacy app-server path with older readers).
+This helper never reads credentials, switches accounts or spends resets.
 
 Codex mapping: the unnamed account-wide limit's 300-min window -> fiveHour,
 10080-min -> sevenDay; named per-model limits (e.g. GPT-5.3-Codex-Spark)
@@ -85,7 +85,8 @@ def map_codex_usage(rate_limits):
     return {"fiveHour": five, "sevenDay": seven, "scoped": scoped}
 
 
-def fetch_codex(result_box):
+def legacy_codex_usage():
+    """Older cswap releases can still supply the usual meters via Codex."""
     request_lines = (
         '{"jsonrpc":"2.0","id":1,"method":"initialize","params":'
         '{"clientInfo":{"name":"nl-usage","title":"nl-usage","version":"1.0"}}}\n'
@@ -114,15 +115,14 @@ def fetch_codex(result_box):
                 continue
             if msg.get("id") == 2:
                 result = msg.get("result") or {}
-                usage = map_codex_usage(result.get("rateLimits") or {})
-                if usage:
-                    result_box["usage"] = usage
-                return
+                return map_codex_usage(result if result.get("rateLimitsByLimitId")
+                                       else result.get("rateLimits") or {})
     except (OSError, ValueError):
         pass
     finally:
         watchdog.cancel()
         proc.kill()
+        proc.wait()
 
 
 def read_cache():
@@ -136,16 +136,22 @@ def read_cache():
     return None
 
 
+def meter_cache(usage):
+    # A fallback snapshot is for displaying stale meters only. In particular,
+    # slot 99 can refer to a different login by the time the cache is read.
+    return {k: v for k, v in usage.items() if k != "bankedResets"}
+
+
 def write_cache(usage):
     try:
         os.makedirs(os.path.dirname(CACHE), exist_ok=True)
         with open(CACHE, "w") as f:
-            json.dump({"fetchedAt": time.time(), "usage": usage}, f)
+            json.dump({"fetchedAt": time.time(), "usage": meter_cache(usage)}, f)
     except OSError:
         pass
 
 
-def codex_account(fresh_usage):
+def codex_account(fresh_usage, *, relogin=False):
     now = time.time()
     account = {
         "number": CODEX_SLOT,
@@ -161,6 +167,9 @@ def codex_account(fresh_usage):
         "lastGoodFetchedAt": None,
         "lastGoodAgeSeconds": None,
     }
+    if relogin:
+        account["usageStatus"] = "relogin_required"
+        return account
     if fresh_usage:
         write_cache(fresh_usage)
         account["usage"] = fresh_usage
@@ -169,7 +178,7 @@ def codex_account(fresh_usage):
         return account
     cached = read_cache()
     if cached:
-        account["lastGoodUsage"] = cached["usage"]
+        account["lastGoodUsage"] = meter_cache(cached["usage"])
         account["lastGoodFetchedAt"] = iso_utc(cached["fetchedAt"])
         account["lastGoodAgeSeconds"] = now - cached["fetchedAt"]
         return account
@@ -200,9 +209,12 @@ def wire_usage(reading):
         else:
             m["name"] = label
             scoped.append(m)
-    if five is None and seven is None and not scoped:
+    usage = {"fiveHour": five, "sevenDay": seven, "scoped": scoped}
+    if not reading.get("reloginRequired") and isinstance(reading.get("bankedResets"), list):
+        usage["bankedResets"] = reading["bankedResets"]
+    if not five and not seven and not scoped and "bankedResets" not in usage:
         return None
-    return {"fiveHour": five, "sevenDay": seven, "scoped": scoped}
+    return usage
 
 
 def seat_label(plan):
@@ -223,25 +235,47 @@ def seat_label(plan):
     return plan.replace("_", " ").title()
 
 
-def cswap_codex_rows():
-    """One row per login `cswap codex` manages, or None to use the single
-    live-login read instead."""
+def codex_json(*args):
+    """Return {} for unsupported commands, None for failed reads.
+
+    Only the former may fall back to the old single-login reader.
+    """
     try:
         out = subprocess.run(
-            [CSWAP, "codex", "list", "--json", "--cached"],
+            [CSWAP, "codex", *args, "--json"],
             capture_output=True, text=True, timeout=CODEX_TIMEOUT_S,
         )
-    except (OSError, subprocess.TimeoutExpired):
+        if out.returncode == 2 and any(
+                text in out.stderr.lower() for text in ("invalid choice", "unrecognized arguments")):
+            return {}
+        if out.returncode == 0:
+            # cswap can emit an upgrade notice before the response.
+            payload = json.loads(out.stdout[out.stdout.index("{"):])
+            if isinstance(payload, dict):
+                return payload
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def cswap_codex_rows():
+    """One row per managed login. Without auto running, fill a cold or
+    >10-minute-old cache via the same read-only list command."""
+    cached = codex_json("list", "--cached")
+    if cached is None:
         return None
-    raw = out.stdout
-    brace = raw.find("{")
-    if out.returncode != 0 or brace < 0:
-        return None
-    try:
-        accounts = json.loads(raw[brace:]).get("accounts") or []
-    except (ValueError, AttributeError):
-        return None
+    accounts = cached.get("accounts") or []
     now = time.time()
+    # A single stale or revoked login must not force an extra network
+    # request for every other account each time the notch refreshes.
+    readings = [a.get("usage") or {} for a in accounts
+                if not (a.get("usage") or {}).get("reloginRequired")]
+    if readings and (any(not r for r in readings) or
+                     all(now - (parse_iso(r.get("fetchedAt")) or 0) > 600 for r in readings)):
+        refreshed = codex_json("list")
+        if refreshed is not None and isinstance(refreshed.get("accounts"), list):
+            accounts = refreshed["accounts"]
+        now = time.time()
     rows = []
     for account in accounts:
         number = account.get("number")
@@ -252,7 +286,9 @@ def cswap_codex_rows():
         reading = account.get("usage") or {}
         usage = wire_usage(reading)
         fetched = parse_iso(reading.get("fetchedAt"))
-        fresh = usage is not None and fetched is not None and now - fetched <= CACHE_MAX_AGE_S
+        relogin = reading.get("reloginRequired") is True
+        fresh = (not relogin and usage is not None and fetched is not None
+                 and now - fetched <= CACHE_MAX_AGE_S)
         active = bool(account.get("active"))
         rows.append({
             "number": CODEX_ROW_BASE + number,
@@ -264,17 +300,17 @@ def cswap_codex_rows():
             "active": active,
             # A login pinned to another home (Pro on plain `codex`) is shown
             # but never switched into the rotating home.
-            "switchable": not active and not account.get("pinnedTo"),
+            "switchable": not active and not relogin and not account.get("pinnedTo"),
             "switchArgs": ["codex", "switch", str(number), "--json"],
-            "usageStatus": "ok",
+            "usageStatus": "relogin_required" if relogin else ("ok" if fresh else "unavailable"),
             "usage": usage if fresh else None,
-            "lastGoodUsage": None if fresh else usage,
+            "lastGoodUsage": meter_cache(usage) if usage and not fresh else None,
             "usageFetchedAt": iso_utc(fetched) if fetched else None,
             "usageAgeSeconds": (now - fetched) if fetched else None,
             "lastGoodFetchedAt": None,
             "lastGoodAgeSeconds": None,
         })
-    return rows or None
+    return rows
 
 
 def plan_tiers():
@@ -302,12 +338,26 @@ def plan_tiers():
     return out
 
 
+def fetch_codex(result_box):
+    rows = cswap_codex_rows()
+    if rows is None:
+        return
+    if rows:
+        result_box["rows"] = rows
+        return
+    status = codex_json("status")
+    current = (status or {}).get("usage") or {}
+    usage = legacy_codex_usage() if status == {} else wire_usage(current)
+    row = codex_account(usage, relogin=current.get("reloginRequired") is True)
+    if row:
+        result_box["rows"] = [row]
+
+
 def main():
-    codex_rows = cswap_codex_rows()
+    deadline = time.monotonic() + CSWAP_TIMEOUT_S
     codex_box = {}
-    codex_thread = threading.Thread(target=fetch_codex, args=(codex_box,))
-    if codex_rows is None:
-        codex_thread.start()
+    codex_thread = threading.Thread(target=fetch_codex, args=(codex_box,), daemon=True)
+    codex_thread.start()
 
     try:
         cswap = subprocess.run(
@@ -317,13 +367,10 @@ def main():
             timeout=CSWAP_TIMEOUT_S,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
-        if codex_thread.is_alive():
-            codex_thread.join(CODEX_TIMEOUT_S)
         sys.stderr.write("nl-usage: cswap failed: %s\n" % e)
         sys.exit(1)
 
-    if codex_thread.is_alive():
-        codex_thread.join(CODEX_TIMEOUT_S + 1)
+    codex_thread.join(max(0, deadline - time.monotonic()))
 
     # cswap may print an upgrade-notice line before the JSON payload.
     raw = cswap.stdout
@@ -339,11 +386,7 @@ def main():
         sys.stderr.write(cswap.stderr)
         sys.exit(cswap.returncode)
 
-    if codex_rows is not None:
-        rows = codex_rows
-    else:
-        row = codex_account(codex_box.get("usage"))
-        rows = [row] if row is not None else []
+    rows = codex_box.get("rows", [])
     tiers = plan_tiers()
     for a in payload.get("accounts") or []:
         if a.get("number") in tiers:

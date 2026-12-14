@@ -12,10 +12,11 @@ swift build -c release
 
 APP_DIR="build/NotchLimits.app"
 rm -rf "$APP_DIR"
-mkdir -p "$APP_DIR/Contents/MacOS"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp ".build/release/NotchLimits" "$APP_DIR/Contents/MacOS/NotchLimits"
 cp "Resources/Info.plist" "$APP_DIR/Contents/Info.plist"
+cp "Scripts/nl-usage" "$APP_DIR/Contents/Resources/nl-usage"
 
 codesign --force --deep -s - "$APP_DIR"
 

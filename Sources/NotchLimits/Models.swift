@@ -47,6 +47,8 @@ struct AccountVM: Identifiable {
     /// Codex rows: the ChatGPT seat behind the login ("Standard", "Premium",
     /// "Pro"), drawn as a tag beside the email. nil = no tag.
     var seatLabel: String? = nil
+    var bankedResets: [BankedReset]? = nil
+    var resetReadingValidUntil: Date = .distantFuture
 
     /// The sign-in ends within five days: the row says so instead of its
     /// reset line, so it gets renewed before it dies.
@@ -89,6 +91,18 @@ struct CSwapUsage: Decodable, Sendable {
     let fiveHour: CSwapMeter?
     let sevenDay: CSwapMeter?
     let scoped: [CSwapMeter]?
+    let bankedResets: [BankedReset]?
+
+    private enum CodingKeys: CodingKey { case fiveHour, sevenDay, scoped, bankedResets }
+
+    init(from decoder: any Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        fiveHour = try box.decodeIfPresent(CSwapMeter.self, forKey: .fiveHour)
+        sevenDay = try box.decodeIfPresent(CSwapMeter.self, forKey: .sevenDay)
+        scoped = try box.decodeIfPresent([CSwapMeter].self, forKey: .scoped)
+        // Bad or missing optional metadata cannot blank a healthy quota panel.
+        bankedResets = try? box.decode([BankedReset].self, forKey: .bankedResets)
+    }
 }
 
 struct CSwapMeter: Decodable, Sendable {
@@ -149,7 +163,7 @@ extension MeterVM {
 extension AccountVM {
     /// Returns nil when the account has no usable slot number — cswap always
     /// sends one, but every leaf is optional per spec, so we guard it.
-    init?(wire: CSwapAccount) {
+    init?(wire: CSwapAccount, now: Date = Date()) {
         guard let number = wire.number else { return nil }
         let email = wire.email ?? ""
 
@@ -172,6 +186,10 @@ extension AccountVM {
             }
         }
 
+        let age = max(0, wire.usageAgeSeconds ?? 0)
+        // Prefer the older estimate when a cached timestamp and age disagree.
+        let measured = min(ResetsAtParser.parse(wire.usageFetchedAt) ?? now, now.addingTimeInterval(-age))
+        let verified = wire.usageStatus == nil || wire.usageStatus == "ok"
         self.init(
             id: number,
             displayName: displayName,
@@ -185,7 +203,9 @@ extension AccountVM {
             isCodex: number >= 99 || wire.organizationName == "OpenAI Codex",
             planTier: wire.planTier,
             loginEndsAt: ResetsAtParser.parse(wire.loginEndsAt),
-            seatLabel: wire.seatLabel
+            seatLabel: wire.seatLabel,
+            bankedResets: verified && age < 1800 ? wire.usage?.bankedResets : nil,
+            resetReadingValidUntil: measured.addingTimeInterval(1800)
         )
     }
 }
