@@ -353,6 +353,20 @@ def fetch_codex(result_box):
         result_box["rows"] = [row]
 
 
+def claude_list(deadline):
+    """`cswap list --json` including the pinned business seats, which cswap
+    otherwise hides. They come back marked unswitchable. An older cswap
+    rejects the option at once, so ask again without it."""
+    base = [CSWAP, "list", "--json"]
+    out = None
+    for command in (base + ["--include-business"], base):
+        out = subprocess.run(command, capture_output=True, text=True,
+                             timeout=max(0.1, deadline - time.monotonic()))
+        if out.returncode != 2 or "unrecognized arguments" not in out.stderr:
+            break
+    return out
+
+
 def main():
     deadline = time.monotonic() + CSWAP_TIMEOUT_S
     codex_box = {}
@@ -360,12 +374,7 @@ def main():
     codex_thread.start()
 
     try:
-        cswap = subprocess.run(
-            [CSWAP, "list", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=CSWAP_TIMEOUT_S,
-        )
+        cswap = claude_list(deadline)
     except (OSError, subprocess.TimeoutExpired) as e:
         sys.stderr.write("nl-usage: cswap failed: %s\n" % e)
         sys.exit(1)
@@ -391,6 +400,10 @@ def main():
     for a in payload.get("accounts") or []:
         if a.get("number") in tiers:
             a["planTier"] = tiers[a["number"]]
+        # cswap dates only the logins it renews; a business seat still
+        # carries its own expiry.
+        if a.get("loginExpiresAt"):
+            a.setdefault("loginEndsAt", a["loginExpiresAt"])
     if rows:
         taken = {r["number"] for r in rows} | {CODEX_SLOT}
         payload.setdefault("accounts", [])

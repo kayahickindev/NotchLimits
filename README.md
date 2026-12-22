@@ -49,7 +49,7 @@ Link the [included reader](Scripts/nl-usage) after installing the app. It requir
 ln -s /Applications/NotchLimits.app/Contents/Resources/nl-usage ~/.local/bin/nl-usage
 ```
 
-The shim reads Claude plan types from cswap backups. The panel shows populated groups in order (Claude Max, Claude Team, Codex). The first group is labeled Claude if it includes logins without a known plan.
+The shim reads Claude plan types from cswap backups. It also lists seats in the business organization pinned with `cswap business`. Those rows show usage and have no Switch button. The panel shows populated groups in order (Claude Max, Claude Team, Codex). The first group is labeled Claude if it includes logins without a known plan.
 
 - **Managed logins** added with `cswap codex add` use cached `cswap codex list --json --cached` readings. If the cache is cold or all readings are over ten minutes old, the reader requests a refresh. **Switch** runs `cswap codex switch` for eligible logins. Pinned logins are read-only.
 - **Single login** setups use `cswap codex status --json` to read the current login (slot 99). If that fails, the shim marks a snapshot up to 30 minutes old as stale. With no usable snapshot it omits the row.
