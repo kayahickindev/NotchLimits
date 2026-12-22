@@ -355,8 +355,8 @@ def fetch_codex(result_box):
 
 def claude_list(deadline):
     """`cswap list --json` including the pinned business seats, which cswap
-    otherwise hides. They come back marked unswitchable. An older cswap
-    rejects the option at once, so ask again without it."""
+    otherwise hides. They carry their own switchArgs for the Switch button.
+    An older cswap rejects the option at once, so ask again without it."""
     base = [CSWAP, "list", "--json"]
     out = None
     for command in (base + ["--include-business"], base):
