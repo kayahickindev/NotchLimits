@@ -20,6 +20,11 @@ extension AccountVM {
             guard id > 100, switchArguments == ["codex", "switch", String(id - 100), "--json"] else { return nil }
             return switchArguments
         }
+        // A business seat carries cswap's explicit opt-in; other Claude rows
+        // send no arguments. Anything else is refused.
+        if let switchArguments {
+            return switchArguments == ["switch", String(id), "--include-business", "--json"] ? switchArguments : nil
+        }
         return ["switch", String(id), "--json"]
     }
 }

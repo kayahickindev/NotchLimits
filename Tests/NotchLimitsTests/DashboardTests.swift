@@ -116,10 +116,13 @@ private func login(_ slot: Int, used: Int, extra: String = "", flags: String = "
     let pinned = try login(101, used: 1, flags: #","switchable":false,"switchArgs":["codex","switch","1","--json"]"#)
     let codex = try login(103, used: 20, flags: #","switchable":true,"switchArgs":["codex","switch","3","--json"]"#)
     let mismatched = try login(104, used: 10, flags: #","switchable":true,"switchArgs":["codex","switch","1","--json"]"#)
+    let business = try login(5, used: 40, flags: #","switchArgs":["switch","5","--include-business","--json"]"#)
+    let wrongSeat = try login(6, used: 40, flags: #","switchArgs":["switch","5","--include-business","--json"]"#)
     #expect(claude.switchCommand(at: clock) == ["switch", "2", "--json"])
+    #expect(business.switchCommand(at: clock) == ["switch", "5", "--include-business", "--json"])
     #expect(codex.switchCommand(at: clock) == ["codex", "switch", "3", "--json"])
     #expect(expired.switchCommand(at: clock.addingTimeInterval(60)) == nil)
-    for row in [active, pinned, mismatched] {
+    for row in [active, pinned, mismatched, wrongSeat] {
         #expect(row.switchCommand(at: clock) == nil)
     }
 }

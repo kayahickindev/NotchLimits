@@ -114,6 +114,19 @@ class ReadingTests(unittest.TestCase):
         old = shim.wire_usage({"windows": [{"label": "7d", "pct": 11}]})
         self.assertNotIn("bankedResets", old)
 
+    def test_business_seats_are_asked_for_and_older_cswap_still_answers(self):
+        answer = subprocess.CompletedProcess([], 0, "{}", "")
+        refused = subprocess.CompletedProcess(
+            [], 2, "", "cswap: error: unrecognized arguments: --include-business")
+        plain = [shim.CSWAP, "list", "--json"]
+        for replies, commands in (
+            ([answer], [plain + ["--include-business"]]),
+            ([refused, answer], [plain + ["--include-business"], plain]),
+        ):
+            with patch.object(shim.subprocess, "run", side_effect=replies) as run:
+                self.assertIs(shim.claude_list(time.monotonic() + 5), answer)
+            self.assertEqual([c.args[0] for c in run.call_args_list], commands)
+
     def test_upgrade_message_before_json(self):
         payload = {"accounts": [login(1)]}
         result = subprocess.CompletedProcess([], 0, "upgrade available\n" + json.dumps(payload), "")
