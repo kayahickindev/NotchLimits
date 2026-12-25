@@ -65,7 +65,7 @@ The number at the top of the panel counts the Claude Code and Codex tokens used 
 
 `$CLAUDE_CONFIG_DIR` and `$CODEX_HOME` are honored when they are set in the app's own environment (for example with `launchctl setenv`); the app does not read your shell's rc files.
 
-Nothing leaves your Mac, and the number only ever goes up. The first launch counts what is still on disk, in the background (the caption says "counting" until it is done). Claude Code deletes transcripts after about 30 days by default, so history older than that is not in the total. From then on nothing is lost: a ledger in `~/Library/Application Support/NotchLimits` remembers how far into each log it has read and what that log was worth, so a relaunch reads only new lines and pruned transcripts stay counted. The app follows each log as it is written, whether or not the panel is open, and costs next to nothing when no tokens are moving.
+Nothing leaves your Mac, and the number only ever goes up. The first launch counts what is still on disk, in the background (the caption says "counting" until it is done). Claude Code deletes transcripts after about 30 days by default, so history older than that is not in the total. From then on nothing is lost: a ledger in `~/Library/Application Support/NotchLimits` remembers how far into each log it has read and what that log was worth, so a relaunch reads only new lines and pruned transcripts stay counted. The app follows each log as it is written, whether or not the panel is open. If macOS drops file events, the app combines recovery requests into one scan. Under repeated drops, another recovery scan can wait up to 30 seconds. Ordinary appends still update live.
 
 ```bash
 .build/debug/NotchLimits --tokens    # count once and print the totals and per-log offsets as JSON
@@ -93,9 +93,9 @@ swift build
 
 ## How the morph works
 
-The whole illusion lives in one always-present, click-through, transparent `NSPanel` pinned to the top of the screen; SwiftUI draws everything.
+A transparent `NSPanel` stays pinned to the top of the screen. It expands before a peek and keeps a fixed frame through the animation. SwiftUI draws the panel inside it.
 
-- **Idle**: nothing rendered, mouse polled at 20Hz.
+- **Idle**: only the small notch band remains after the close settles. The panel is click-through and polls the mouse at 20 Hz.
 - **Peek**: cursor enters the hover zone under the notch and a pure-black shape grows out of the notch, driven directly by dwell progress (about 0.55s in, faster back out). It is the notch, seamlessly: no material, no border.
 - **Pop**: dwell completes and a spring (response 0.36, damping 0.72) expands the shape into a glass slab that surrounds the notch: the material visibly flows around its left, right, and bottom edges, with a specular hairline tracing the cutout. Black crossfades to glass in the first 120ms; content fades in slightly after the shape lands.
 - **Close**: leave the panel and after a short grace period the content fades and the shape springs back into the notch. Re-entering during the grace cancels it.

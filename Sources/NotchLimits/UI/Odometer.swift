@@ -152,6 +152,7 @@ struct Odometer: View {
             let v = live ? motion.value(at: t) : motion.target, glow = live ? motion.glow(at: t) : 0
             Canvas { ctx, box in face.draw(&ctx, box, v: v, glow: glow) }
         }
+        .frame(maxWidth: face.canvasWidth(for: value))
         .frame(height: face.height)
         .onAppear { roll(to: value, at: Self.now + delay) }
         .onChange(of: value) { _, new in roll(to: new, at: Self.now) }
@@ -211,6 +212,15 @@ extension Odometer {
             descent = max(-digits.minY, inked ? -sep.minY : 0)
             sepWidth = inked ? sep.width + 2 * side : width(separator)
             sepOrigin = inked ? side - sep.minX : 0
+        }
+
+        /// Bound the animated mask and glow layers to the widest value in
+        /// the roll. Leave an em per edge for the halo and keep the width
+        /// even so the snapped center does not shift as digits are added.
+        func canvasWidth(for target: Int64) -> CGFloat {
+            let digits = String(target).count
+            let width = CGFloat(digits) * cell + CGFloat((digits - 1) / 3) * sepWidth
+            return ceil(width / 2 + size) * 2
         }
 
         func draw(_ ctx: inout GraphicsContext, _ box: CGSize, v: Double, glow: Double) {
