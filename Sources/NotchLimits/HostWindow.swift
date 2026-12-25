@@ -2,13 +2,14 @@ import AppKit
 import SwiftUI
 
 /// The single, always-present window. Borderless and non-activating so it
-/// never steals focus from whatever app is frontmost; its frame only moves
-/// when the screen layout changes (`apply(_:)`) — otherwise only the
-/// SwiftUI content inside morphs. Click-through in `.idle`/`.peeking`, interactive in `.open`
+/// never steals focus from whatever app is frontmost. The full backing
+/// surface is needed only during interaction and animation. Click-through
+/// in `.idle`/`.peeking`, interactive in `.open`
 /// (toggled by AppDelegate as it observes `engine.phase`).
 @MainActor
 final class HostWindow: NSPanel {
     private let engine: HoverEngine
+    private var collapse: Task<Void, Never>?
 
     /// Fixed panel width: generous enough to contain the widest open shape
     /// (the full three-column panel, so a Team or Codex column arriving never
@@ -39,7 +40,7 @@ final class HostWindow: NSPanel {
     init(geometry: NotchGeometry, engine: HoverEngine, store: UsageStore, tokens: TokenStore, onQuit: @escaping () -> Void) {
         self.engine = engine
 
-        let frame = HostWindow.frame(for: geometry)
+        let frame = Self.idleFrame(for: geometry.notchRect)
         let size = frame.size
 
         // NSWindow's true designated initializer omits `screen:` — that
@@ -85,8 +86,7 @@ final class HostWindow: NSPanel {
         // every peek/pop animation. That churn is what detached the peek
         // from the screen top and slid the open cutout off the physical
         // notch. Empty sizingOptions + an autoresizing fill keep the window
-        // at the frame computed above, permanently; only the SwiftUI shape
-        // inside moves, as the design intends.
+        // fixed throughout each peek, pop and collapse.
         hosting.sizingOptions = []
         hosting.autoresizingMask = [.width, .height]
         hosting.frame = NSRect(origin: .zero, size: size)
@@ -105,13 +105,38 @@ final class HostWindow: NSPanel {
             x: geometry.panelAnchorX - size.width / 2,
             y: geometry.screen.frame.maxY - size.height
         )
-        return NSRect(origin: origin, size: size)
+        return NSRect(origin: origin, size: size).integral
     }
 
-    /// Moves the panel onto the new notch band. The hosting view follows
-    /// through its autoresizing mask.
+    /// Keep the same top anchor and a small antialiasing margin around
+    /// the idle pill, including the synthetic one on an external screen.
+    static func idleFrame(for notch: NSRect) -> NSRect {
+        NSRect(x: notch.minX - 4, y: notch.minY - 4, width: notch.width + 8, height: notch.height + 4).integral
+    }
+
+    /// The panel stays ordered in so hover still wakes immediately. Expand
+    /// before SwiftUI begins the peek. Wait out the close spring before
+    /// shrinking the transparent backing surface, cancelling on re-entry.
+    func prepare(for phase: PanelPhase) {
+        collapse?.cancel()
+        collapse = nil
+        if phase != .idle {
+            let active = Self.frame(for: engine.geometry)
+            if frame != active { setFrame(active, display: false) }
+        } else if frame != Self.idleFrame(for: engine.geometry.notchRect) {
+            collapse = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(550)) } catch { return }
+                guard let self, self.engine.phase == .idle else { return }
+                self.apply(self.engine.geometry)
+            }
+        }
+    }
+
+    /// A screen change resets the engine to idle immediately.
     func apply(_ geometry: NotchGeometry) {
-        setFrame(HostWindow.frame(for: geometry), display: true)
+        collapse?.cancel()
+        collapse = nil
+        setFrame(Self.idleFrame(for: geometry.notchRect), display: true)
     }
 
     // Borderless windows default to `canBecomeKey == false`; override so

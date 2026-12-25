@@ -45,8 +45,9 @@ final class TokenStore: ObservableObject {
 
     private let ingest: Ingest
 
-    init(stateDirectory: URL = TokenStore.defaultStateDirectory) {
-        ingest = Ingest(ledger: stateDirectory.appendingPathComponent("token-ledger.json"))
+    init(stateDirectory: URL = TokenStore.defaultStateDirectory,
+         roots: @escaping @Sendable () -> LogRoots = { LogRoots() }) {
+        ingest = Ingest(ledger: stateDirectory.appendingPathComponent("token-ledger.json"), roots: roots)
         ingest.publish = { [weak self] totals in
             Task { @MainActor in self?.apply(totals) }
         }
@@ -86,6 +87,11 @@ final class TokenStore: ObservableObject {
         if totals.caughtUp && !isCaughtUp { isCaughtUp = true }
         if let saved = totals.lastShown, saved > shown ?? -1 { shown = saved }
     }
+}
+
+struct LogRoots: Sendable {
+    var claude = ClaudeTokens.roots().map(\.path)
+    var codex = CodexTokens.roots().map(\.path)
 }
 
 private struct Totals: Sendable {
@@ -130,22 +136,43 @@ private final class Book<S: TokenSource> {
     }
 }
 
+/// One dropped FSEvents batch can report every watched root. Reserve just
+/// one repair, even across callbacks, and leave time for live appends between
+/// repairs. Later events never push the reserved deadline back.
+struct RescanSchedule {
+    private var pending = false
+    private var earliest = DispatchTime(uptimeNanoseconds: 0)
+
+    mutating func reserve(now: DispatchTime = .now()) -> DispatchTime? {
+        guard !pending else { return nil }
+        pending = true
+        return max(now + .milliseconds(300), earliest)
+    }
+
+    mutating func begin(now: DispatchTime = .now()) {
+        pending = false
+        earliest = now + .seconds(30)
+    }
+}
+
 /// Everything that touches files or the ledger. All mutable state is
 /// confined to `queue`: the FSEvents stream, every vnode source and the slow
 /// tick deliver on it, and the store only reaches in through `queue.async`/
 /// `queue.sync`. That confinement is what makes `@unchecked Sendable` true.
 private final class Ingest: @unchecked Sendable {
-    let queue = DispatchQueue(label: "com.hayden.notchlimits.tokens", qos: .utility)
+    let queue = DispatchQueue(label: "com.hayden.notchlimits.tokens", qos: .utility, autoreleaseFrequency: .workItem)
     /// Set once by TokenStore.init, before anything that publishes is queued.
     var publish: @Sendable (Totals) -> Void = { _ in }
 
     private let ledgerURL: URL
+    private let roots: @Sendable () -> LogRoots
     private let claude = Book<ClaudeTokens>()
     private let codex = Book<CodexTokens>()
     private var lastShown: Int64?
     private var live = false, caughtUp = false, unreadable = false
     private let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: 4 << 20, alignment: 16)
 
+    private var repairs = RescanSchedule()
     private var stream: FSEventStreamRef?
     private var streamRoots: [String] = []
     private var watchers: [String: DispatchSourceFileSystemObject] = [:]
@@ -170,7 +197,11 @@ private final class Ingest: @unchecked Sendable {
     private static let ms: UInt64 = 1_000_000
 
     /// The ledger loads first: everything else is queued behind it.
-    init(ledger: URL) { ledgerURL = ledger; queue.async { [self] in load() } }
+    init(ledger: URL, roots: @escaping @Sendable () -> LogRoots) {
+        ledgerURL = ledger
+        self.roots = roots
+        queue.async { [self] in load() }
+    }
     deinit { buffer.deallocate() }
 
     // MARK: - Entry points (any thread)
@@ -198,6 +229,7 @@ private final class Ingest: @unchecked Sendable {
 
     func stop() {
         queue.async { [self] in
+            live = false
             ticker?.cancel()
             stopStream()
             for path in watchers.keys { unwatch(path) }
@@ -308,8 +340,9 @@ private final class Ingest: @unchecked Sendable {
     }
 
     private func beginPass() {
-        claude.roots = ClaudeTokens.roots().map(\.path)
-        codex.roots = CodexTokens.roots().map(\.path)
+        let paths = roots()
+        claude.roots = paths.claude
+        codex.roots = paths.codex
         // The stream starts before the walk, so a line written to a file
         // after its catch-up but before the walk ends is still heard. Roots
         // are only ever added: a root that vanished stays watched (FSEvents
@@ -327,13 +360,20 @@ private final class Ingest: @unchecked Sendable {
         for root in book.roots {
             guard let walker = FileManager.default.enumerator(
                 at: URL(fileURLWithPath: root, isDirectory: true), includingPropertiesForKeys: Array(keys)) else { continue }
-            for case let url as URL in walker {
-                guard let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true,
-                      S.isLog(url) else { continue }
-                // A relaunch stats ~5,000 logs and opens only the ones that grew.
-                if let entry = book.files[S.ledgerKey(for: url)], entry.path == url.path,
-                   entry.offset == Int64(values.fileSize ?? -1) { continue }
-                todo.append(url.path)
+            // Drain Foundation's directory and URL temporaries in bounded
+            // batches, even if the walk starts inside a stream callback.
+            var more = true
+            while more {
+                autoreleasepool {
+                    for _ in 0..<512 {
+                        guard let url = walker.nextObject() as? URL else { more = false; break }
+                        guard S.isLog(url), let values = try? url.resourceValues(forKeys: keys),
+                              values.isRegularFile == true else { continue }
+                        if let entry = book.files[S.ledgerKey(for: url)], entry.path == url.path,
+                           entry.offset == Int64(values.fileSize ?? -1) { continue }
+                        todo.append(url.path)
+                    }
+                }
             }
         }
     }
@@ -464,10 +504,16 @@ private final class Ingest: @unchecked Sendable {
 
     fileprivate func handle(_ paths: [String], _ flags: [FSEventStreamEventFlags]) {
         for (path, flag) in zip(paths, flags) {
-            // Dropped events, or a root itself created, moved or deleted:
-            // walk everything again.
+            // Never walk the tree inline. A slow callback can itself drop
+            // events, leading to another full walk for every watched root.
             if flag & Self.rescan != 0 || (flag & Self.reshaped != 0 && streamRoots.contains(path)) {
-                requestPass(nil)
+                if let deadline = repairs.reserve() {
+                    queue.asyncAfter(deadline: deadline) { [weak self] in
+                        guard let self, self.live else { return }
+                        self.repairs.begin()
+                        self.requestPass(nil)
+                    }
+                }
                 continue
             }
             guard claude.owns(path) || codex.owns(path) else { continue }
@@ -490,7 +536,8 @@ private final class Ingest: @unchecked Sendable {
     /// wakeups.
     private func tick() {
         guard running == nil else { return }   // a pass reconciles as it ends
-        if ClaudeTokens.roots().map(\.path) != claude.roots || CodexTokens.roots().map(\.path) != codex.roots {
+        let paths = roots()
+        if paths.claude != claude.roots || paths.codex != codex.roots {
             return requestPass(nil)
         }
         reconcileWatchers()

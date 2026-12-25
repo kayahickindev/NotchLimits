@@ -66,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // click-through-ness and key status change with phase.
         phaseObserver = engine.$phase.sink { [weak window, weak store] phase in
             guard let window else { return }
+            window.prepare(for: phase)
             switch phase {
             case .idle, .peeking:
                 window.ignoresMouseEvents = true
